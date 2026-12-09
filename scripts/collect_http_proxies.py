@@ -185,10 +185,13 @@ def main() -> None:
     lines = [
         f"# Generated: {generated}",
         f"# Verified HTTP CONNECT proxies: {len(working)} / {len(candidates)} candidates",
-        "# Each entry passed HTTPS CONNECT and a complete HTTP response check.",
-        "🌐 Проверенные HTTP",
-        *(endpoint for endpoint, _latency in working),
+        f"# Group size: {GROUP_SIZE}; each proxy passed bot-equivalent CONNECT + TLS + HTTP validation.",
     ]
+    for offset in range(0, len(working), GROUP_SIZE):
+        group_number = offset // GROUP_SIZE + 1
+        group = working[offset:offset + GROUP_SIZE]
+        lines.append(f"🌐 HTTP — группа {group_number} ({len(group)})")
+        lines.extend(endpoint for endpoint, _latency in group)
     content = "\n".join(lines) + "\n"
     os.makedirs(os.path.dirname(OUTPUT_FILE), exist_ok=True)
     with open(OUTPUT_FILE, "w", encoding="utf-8", newline="\n") as file:
