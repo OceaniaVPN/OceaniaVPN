@@ -9,8 +9,6 @@ const FLAG_BY_COUNTRY = Object.freeze({
   "Украина": "🇺🇦", "Австрия": "🇦🇹", "Чехия": "🇨🇿",
 });
 
-const ENDPOINT_RE = /^(?:(?:http|https|socks5):\/\/)?(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}$/i;
-
 function parseEndpointShape(endpoint) {
   const value = String(endpoint || "").trim();
   if (!value) return null;
