@@ -8,7 +8,8 @@ import { COUNTRIES, detectCountryFromText } from "./contries.js";
 import { listSubscriptions, getActiveSubscription, makeSubscriptionDeviceKey } from "./subscriptions.js";
 import { buildHappJsonSubscription, buildRawJsonSubscription } from "./json-subscription.js";
 import { getProxyPreference, getDecodedProfileProxyPreference } from "./proxy-preferences.js";
-import { isKnownHttpProxyEndpoint, refreshHttpProxyCountries } from "./proxy-check.js";
+import { isKnownHttpProxyEndpoint, refreshHttpProxyCountries, checkProxyTcpCandidate } from "./proxy-check.js";
+import { verifyCollectorOidcRequest } from "./github-oidc.js";
 import { processScheduledChanges } from "./scheduler.js";
 import { processAutoDecodeSubscriptions } from "./auto-decode.js";
 
@@ -594,6 +595,27 @@ function isTelegramWebhookAuthorized(request, configuredSecret) {
   return difference === 0;
 }
 
+function isPublicIpv4ProxyEndpoint(value) {
+  const match = String(value || "").match(/^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/);
+  if (!match) return false;
+  const octets = match[1].split(".").map(Number);
+  const port = Number(match[2]);
+  if (octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255) ||
+      !Number.isInteger(port) || port < 1 || port > 65535) return false;
+
+  const [a, b, c, d] = octets;
+  if (a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 168 || (b === 0 && c === 0) || (b === 0 && c === 2) ||
+        (b === 88 && c === 99) || (b === 0 && c === 9) || (b === 0 && c === 10))) ||
+      (a === 198 && ((b === 18 || b === 19) || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113) ||
+      (a === 255 && b === 255 && c === 255 && d === 255)) return false;
+  return true;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -701,6 +723,60 @@ export default {
     }
 
     if (request.method === "POST") {
+      if (url.pathname === "/internal/proxy-check") {
+        if (!(await verifyCollectorOidcRequest(request))) {
+          return new Response("Unauthorized", {
+            status: 401,
+            headers: { "Cache-Control": "no-store" }
+          });
+        }
+
+        try {
+          const rawBody = await request.text();
+          if (rawBody.length > 20000) {
+            return new Response("Request body is too large", { status: 413 });
+          }
+          const body = JSON.parse(rawBody);
+          const endpoints = body?.endpoints;
+          if (!Array.isArray(endpoints) || endpoints.length < 1 || endpoints.length > 25 ||
+              endpoints.some((endpoint) => !isPublicIpv4ProxyEndpoint(endpoint))) {
+            return new Response("Expected 1-25 public IPv4 HTTP proxy endpoints", {
+              status: 400,
+              headers: { "Cache-Control": "no-store" }
+            });
+          }
+
+          const uniqueEndpoints = [...new Set(endpoints)];
+          const results = [];
+          // Keep the same four-proxy concurrency limit used by the bot UI.
+          let next = 0;
+          await Promise.all(Array.from({ length: Math.min(4, uniqueEndpoints.length) }, async () => {
+            while (true) {
+              const index = next++;
+              if (index >= uniqueEndpoints.length) return;
+              const endpoint = uniqueEndpoints[index];
+              results[index] = {
+                endpoint,
+                ...(await checkProxyTcpCandidate(endpoint))
+              };
+            }
+          }));
+
+          return new Response(JSON.stringify({ results }), {
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "no-store"
+            }
+          });
+        } catch (error) {
+          console.error("[ProxyCollector] Check request failed:", error?.stack || error);
+          return new Response("Invalid proxy check request", {
+            status: 400,
+            headers: { "Cache-Control": "no-store" }
+          });
+        }
+      }
+
       if (!["/telegram/webhook", "/webhook", "/"].includes(url.pathname)) {
         return new Response("Not found", { status: 404 });
       }
