@@ -9,11 +9,12 @@ from __future__ import annotations
 import concurrent.futures
 import ipaddress
 import os
+import socket
+import ssl
 import time
 from datetime import datetime, timezone
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, Request, build_opener, urlopen
+from urllib.request import Request, urlopen
 
 FEEDS = [
     "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
@@ -24,9 +25,11 @@ FEEDS = [
 ]
 
 OUTPUT_FILE = "src/proxy-list.txt"
-TEST_URL = "https://www.cloudflare.com/cdn-cgi/trace"
+TEST_HOST = "example.com"
+TEST_PORT = 443
 FETCH_TIMEOUT = 15
-PROXY_TIMEOUT = 4.5
+PROXY_TIMEOUT = 3.5
+GROUP_SIZE = 25
 MAX_SOURCE_BYTES = 4_000_000
 MAX_PER_SOURCE = 900
 MAX_CANDIDATES = 3_200
@@ -80,33 +83,55 @@ def fetch_feed(url: str) -> list[str]:
     return found
 
 
+def _read_http_headers(sock: socket.socket, limit: int = 16384) -> str:
+    data = bytearray()
+    while b"\r\n\r\n" not in data and len(data) < limit:
+        chunk = sock.recv(min(4096, limit - len(data)))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return data.decode("iso-8859-1", errors="replace")
+
+
 def check_proxy(endpoint: str) -> tuple[str, float] | None:
-    proxy_url = "http://" + endpoint
-    opener = build_opener(ProxyHandler({
-        "http": proxy_url,
-        "https": proxy_url,
-    }))
-    request = Request(TEST_URL, headers={
-        "User-Agent": "StekloVPN-Proxy-Healthcheck/1.0",
-        "Accept": "text/plain",
-        "Connection": "close",
-    })
+    """Use the same TCP -> HTTP CONNECT -> TLS -> HTTP sequence as the bot."""
+    host, port_text = endpoint.rsplit(":", 1)
+    port = int(port_text)
     started = time.perf_counter()
+    raw = None
     try:
-        with opener.open(request, timeout=PROXY_TIMEOUT) as response:
-            if response.status != 200:
-                return None
-            body = response.read(4096).decode("utf-8", errors="replace")
-            # Cloudflare's trace response includes the observed egress IP.
-            # Requiring this marker rejects fake proxy banners and error pages.
-            if "ip=" not in body or "http=" not in body:
-                return None
-        elapsed_ms = (time.perf_counter() - started) * 1000
-        return endpoint, round(elapsed_ms, 1)
-    except (HTTPError, URLError, TimeoutError, OSError, ValueError):
-        return None
+        raw = socket.create_connection((host, port), timeout=PROXY_TIMEOUT)
+        raw.settimeout(PROXY_TIMEOUT)
+        request = (f"CONNECT {TEST_HOST}:{TEST_PORT} HTTP/1.1\r\n"
+                   f"Host: {TEST_HOST}:{TEST_PORT}\r\n"
+                   "Proxy-Connection: Keep-Alive\r\n\r\n")
+        raw.sendall(request.encode("ascii"))
+        connect_response = _read_http_headers(raw, 8192)
+        status_line = connect_response.splitlines()[0] if connect_response else ""
+        parts = status_line.split()
+        if len(parts) < 2 or not parts[1].isdigit() or int(parts[1]) != 200:
+            return None
+        context = ssl.create_default_context()
+        raw = context.wrap_socket(raw, server_hostname=TEST_HOST)
+        raw.settimeout(PROXY_TIMEOUT)
+        request = (f"GET / HTTP/1.1\r\nHost: {TEST_HOST}\r\n"
+                   "User-Agent: StekloVPN-ProxyCheck/1.0\r\n"
+                   "Accept: */*\r\nConnection: close\r\n\r\n")
+        raw.sendall(request.encode("ascii"))
+        response = _read_http_headers(raw)
+        response_line = response.splitlines()[0] if response else ""
+        response_parts = response_line.split()
+        if len(response_parts) < 2 or not response_parts[1].isdigit():
+            return None
+        return endpoint, round((time.perf_counter() - started) * 1000, 1)
     except Exception:
         return None
+    finally:
+        if raw is not None:
+            try:
+                raw.close()
+            except OSError:
+                pass
 
 
 def main() -> None:
