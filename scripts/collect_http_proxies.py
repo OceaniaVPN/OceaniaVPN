@@ -2,13 +2,14 @@
 """Collect public HTTP proxy candidates and verify them from the bot Cloudflare Worker."""
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import ipaddress
 import json
 import os
 from datetime import datetime, timezone
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 FEEDS = [
@@ -87,8 +88,10 @@ def get_github_oidc_token() -> str:
             "GitHub OIDC token is unavailable. The workflow must grant id-token: write."
         )
 
-    separator = "&" if "?" in request_url else "?"
-    token_url = request_url + separator + urlencode({"audience": OIDC_AUDIENCE})
+    parts = urlsplit(request_url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query["audience"] = OIDC_AUDIENCE
+    token_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
     request = Request(token_url, headers={
         "Authorization": f"Bearer {request_token}",
         "Accept": "application/json",
@@ -98,6 +101,21 @@ def get_github_oidc_token() -> str:
     token = payload.get("value")
     if not isinstance(token, str) or not token:
         raise RuntimeError("GitHub OIDC response did not contain an identity token")
+
+    # Log only non-secret identity claims while diagnosing Worker authorization.
+    try:
+        encoded_claims = token.split(".")[1]
+        decoded_claims = base64.urlsafe_b64decode(
+            encoded_claims + "=" * ((4 - len(encoded_claims) % 4) % 4)
+        )
+        claims = json.loads(decoded_claims.decode("utf-8"))
+        safe_claims = {
+            key: claims.get(key)
+            for key in ("iss", "aud", "sub", "repository", "ref", "workflow_ref")
+        }
+        print("[oidc] token identity claims:", json.dumps(safe_claims, sort_keys=True))
+    except Exception:
+        print("[oidc] Could not decode identity claim metadata")
     return token
 
 
