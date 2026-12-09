@@ -33,19 +33,20 @@ async function getSigningKeys() {
 }
 
 export async function verifyCollectorOidcRequest(request) {
+  const fail = (reason) => ({ ok: false, reason });
   try {
     const authorization = request.headers.get("authorization") || "";
     const match = authorization.match(/^Bearer\s+([A-Za-z0-9._-]+)$/i);
-    if (!match) return false;
+    if (!match) return fail("missing-bearer");
 
     const token = match[1];
-    if (token.length > 10000) return false;
+    if (token.length > 10000) return fail("token-too-large");
     const segments = token.split(".");
-    if (segments.length !== 3) return false;
+    if (segments.length !== 3) return fail("malformed-token");
 
     const header = decodeJsonPart(segments[0]);
     const claims = decodeJsonPart(segments[1]);
-    if (header.alg !== "RS256" || typeof header.kid !== "string") return false;
+    if (header.alg !== "RS256" || typeof header.kid !== "string") return fail("unsupported-signature-header");
 
     const now = Math.floor(Date.now() / 1000);
     if (claims.iss !== ISSUER ||
@@ -57,12 +58,12 @@ export async function verifyCollectorOidcRequest(request) {
         !Number.isFinite(claims.exp) || claims.exp <= now ||
         (Number.isFinite(claims.nbf) && claims.nbf > now + 30) ||
         (Number.isFinite(claims.iat) && claims.iat > now + 60)) {
-      return false;
+      return fail("claims-mismatch");
     }
 
     const keys = await getSigningKeys();
     const jwk = keys.find((key) => key.kid === header.kid && key.kty === "RSA");
-    if (!jwk) return false;
+    if (!jwk) return fail("signing-key-not-found");
 
     const publicKey = await crypto.subtle.importKey(
       "jwk",
@@ -72,14 +73,15 @@ export async function verifyCollectorOidcRequest(request) {
       ["verify"],
     );
     const signedContent = new TextEncoder().encode(segments[0] + "." + segments[1]);
-    return await crypto.subtle.verify(
+    const verified = await crypto.subtle.verify(
       "RSASSA-PKCS1-v1_5",
       publicKey,
       decodeBase64Url(segments[2]),
       signedContent,
     );
+    return verified ? { ok: true, reason: "ok" } : fail("signature-invalid");
   } catch (error) {
     console.warn("[ProxyCollector] GitHub OIDC verification failed:", error?.message || error);
-    return false;
+    return fail("verifier-error");
   }
 }
