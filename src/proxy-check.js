@@ -99,7 +99,14 @@ export async function refreshHttpProxyCountries(sourceUrl = "", githubToken = ""
       if (!body.trim() || body.length > 200000) throw new Error("Пустой или слишком большой список прокси");
       const parsed = parseProxyList(body);
       const count = parsed.reduce((total, country) => total + country.servers.length, 0);
-      if (!count) throw new Error("В удалённом источнике не найдено адресов IP:port");
+      // A generated zero-result list is authoritative: do not silently fall
+      // back to stale endpoints that have already failed the live Worker test.
+      const isGeneratedCollectorList =
+        body.includes("# Generated:") &&
+        body.includes("# Verified HTTP CONNECT proxies:");
+      if (!count && !isGeneratedCollectorList) {
+        throw new Error("В удалённом источнике не найдено адресов IP:port");
+      }
       HTTP_PROXY_COUNTRIES = parsed;
       remoteProxyListUrl = requestedUrl;
       remoteProxyListRefreshedAt = Date.now();
