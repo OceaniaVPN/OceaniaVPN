@@ -133,8 +133,9 @@ def get_github_oidc_token() -> str:
         return token
 
 
-def check_batch_with_worker(batch: list[str], identity_token: str) -> list[tuple[str, float]]:
+def check_batch_with_worker(batch: list[str]) -> list[tuple[str, float]]:
     """Ask the bot's own Cloudflare Worker to perform the real proxy check."""
+    identity_token = get_github_oidc_token()
     payload = json.dumps({"endpoints": batch}).encode("utf-8")
     request = Request(
         WORKER_CHECK_URL,
@@ -150,7 +151,7 @@ def check_batch_with_worker(batch: list[str], identity_token: str) -> list[tuple
     # Each batch is checked by the Worker with the same four-way concurrency
     # and per-operation timeout used by the interactive bot checker.
     try:
-        with urlopen(request, timeout=180) as response:
+        with urlopen(request, timeout=60) as response:
             result = json.loads(response.read(500_000).decode("utf-8"))
     except HTTPError as error:
         detail = error.read(1000).decode("utf-8", errors="replace")
@@ -181,39 +182,60 @@ def check_batch_with_worker(batch: list[str], identity_token: str) -> list[tuple
     return working
 
 
-def check_candidates_via_worker(candidates: list[str], identity_token: str) -> list[tuple[str, float]]:
+def check_candidates_via_worker(candidates: list[str]) -> list[tuple[str, float]]:
     batches = [
         candidates[offset:offset + CHECK_BATCH_SIZE]
         for offset in range(0, len(candidates), CHECK_BATCH_SIZE)
     ]
+    if not batches:
+        return []
+
     print(
         f"[check] Sending {len(candidates)} candidates in {len(batches)} batches "
         "to the bot's Cloudflare Worker..."
     )
-    working: list[tuple[str, float]] = []
-    completed = 0
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=min(CHECK_REQUEST_WORKERS, len(batches))
-    ) as pool:
-        futures = {
-            pool.submit(check_batch_with_worker, batch, identity_token): batch
-            for batch in batches
-        }
+
+    # Validate the Worker endpoint and OIDC trust before scheduling all batches.
+    working = check_batch_with_worker(batches[0])
+    completed = 1
+    print(f"[check] {completed}/{len(batches)} batches completed; {len(working)} passed")
+
+    remaining = batches[1:]
+    if not remaining:
+        return working
+
+    pool = concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(CHECK_REQUEST_WORKERS, len(remaining))
+    )
+    futures = {
+        pool.submit(check_batch_with_worker, batch): batch
+        for batch in remaining
+    }
+    try:
         for future in concurrent.futures.as_completed(futures):
             batch = futures[future]
             try:
                 working.extend(future.result())
             except Exception as error:
+                for pending in futures:
+                    pending.cancel()
                 raise RuntimeError(
                     f"Cloudflare Worker check failed for batch starting at "
                     f"{batch[0]}: {error}"
                 ) from error
+
             completed += 1
             if completed % 8 == 0 or completed == len(batches):
                 print(
                     f"[check] {completed}/{len(batches)} batches completed; "
                     f"{len(working)} passed"
                 )
+    except Exception:
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+
     return working
 
 
@@ -244,8 +266,7 @@ def main() -> None:
         raise SystemExit("No candidates could be collected; existing proxy-list.txt was left unchanged.")
 
     try:
-        identity_token = get_github_oidc_token()
-        working = check_candidates_via_worker(candidates, identity_token)
+        working = check_candidates_via_worker(candidates)
     except Exception as error:
         raise SystemExit(f"Cloudflare Worker verification failed; existing list was left unchanged: {error}") from error
 
