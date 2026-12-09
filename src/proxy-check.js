@@ -24,7 +24,13 @@ function parseEndpointShape(endpoint) {
   if (!["http", "https", "socks5"].includes(protocol)) return null;
   if (url.username || url.password || (url.pathname && url.pathname !== "/") || url.search || url.hash) return null;
   const hostname = url.hostname;
-  const port = Number(url.port);
+  // WHATWG URL omits default ports (HTTP 80 / HTTPS 443) from url.port.
+  // Read the explicitly supplied port from the original authority as a fallback.
+  const authority = value
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+    .split(/[/?#]/, 1)[0];
+  const explicitPort = authority.match(/:(\d{1,5})$/);
+  const port = Number(url.port || explicitPort?.[1] || 0);
   if (!hostname || !Number.isInteger(port) || port < 1 || port > 65535) return null;
   // Accept IPv4 addresses and DNS names; IPv6 URL hostnames are also valid.
   if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname) &&
@@ -36,8 +42,8 @@ function parseEndpointShape(endpoint) {
 }
 
 function isProxyEntry(line) {
-  return ENDPOINT_RE.test(line) ||
-    /^(?:http|https|socks5):\/\/(?:\[[0-9a-f:]+\]|[a-z0-9.-]+):\d{1,5}$/i.test(line);
+  // Keep the list parser and endpoint validator in sync (IPv4, DNS, IPv6).
+  return Boolean(parseEndpointShape(line));
 }
 
 function parseProxyList(source) {
@@ -46,12 +52,20 @@ function parseProxyList(source) {
   for (const rawLine of String(source || "").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
-    if (isProxyEntry(line) && parseEndpointShape(line)) {
+    if (isProxyEntry(line)) {
       if (current) current.servers.push(line);
       continue;
     }
     if (current?.servers.length) countries.push(current);
-    current = { name: line, flag: FLAG_BY_COUNTRY[line] || "🌐", servers: [] };
+    // Accept headings both with and without a flag, e.g. "США" / "США 🇺🇸".
+    const knownCountry = Object.keys(FLAG_BY_COUNTRY).find(
+      (name) => line === name || line.startsWith(name + " ")
+    );
+    current = {
+      name: knownCountry || line,
+      flag: knownCountry ? FLAG_BY_COUNTRY[knownCountry] : "🌐",
+      servers: [],
+    };
   }
   if (current?.servers.length) countries.push(current);
   return countries;
