@@ -1,6 +1,11 @@
 name: Collect and verify HTTP proxies
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/collect-http-proxies.yml"
+      - "scripts/collect_http_proxies.py"
   schedule:
     - cron: "23 */2 * * *"
   workflow_dispatch:
