@@ -1579,29 +1579,70 @@ async function runProxyCountryCheck(cfg, chatId, platform, index, onlyServer = -
   if (!country) return sendMessage(cfg.telegramToken, chatId, "❌ Страна не найдена.", proxyPlatformKeyboard());
   const selected = onlyServer >= 0 ? country.servers[onlyServer] : null;
   if (onlyServer >= 0 && !selected) return sendMessage(cfg.telegramToken, chatId, "❌ Сервер не найден.", proxyCountriesKeyboard(platform));
-  await sendMessage(cfg.telegramToken, chatId, `⏳ <b>Проверяю ${escapeHtml(country.name)}…</b>
-Платформа: <b>${platform === "android" ? "Android" : "Windows"}</b>
-Лимит ожидания: 2,5 секунды на сервер.`);
+
+  const countryName = String(country.name || "Неизвестная страна").slice(0, 100);
+  await sendMessage(cfg.telegramToken, chatId, \`⏳ <b>Проверяю \${escapeHtml(countryName)}…</b>
+Платформа: <b>\${platform === "android" ? "Android" : "Windows"}</b>
+Лимит ожидания: 2,5 секунды на сервер.\`);
+
   const results = selected
     ? [{ endpoint: selected, ...(await checkProxyTcp(selected)) }]
     : await checkCountryProxies(country);
-  const lines = results.map((item) => {
-    const status = item.ok ? `🟢 HTTP CONNECT работает — <b>${item.ms} мс</b>` : `🔴 ${escapeHtml(item.reason)}${item.ms !== null ? ` — ${item.ms} мс` : ""}`;
-    return `<code>${escapeHtml(item.endpoint)}</code>
-${status}`;
-  });
+
+  // Telegram limits a message to 4096 characters. Keep a wide safety margin
+  // (including HTML markup and UTF-16 emoji length) and split only between rows.
+  const MAX_REPORT_LENGTH = 3400;
   const okCount = results.filter((item) => item.ok).length;
-  const summary = [
-    `📋 <b>Результат проверки: ${escapeHtml(country.name)}</b>`,
-    `HTTP CONNECT подтверждён: <b>${okCount}/${results.length}</b>`,
-    lines.join("\n\n"),
-    `<i>Проверка идёт с Cloudflare Worker через CONNECT к example.com:443, не с телефона/ПК. Маршрут с устройства может отличаться; результат не гарантирует доступ к каждому VPN-узлу.</i>`,
-  ].join("\n\n");
+  const header = [
+    \`📋 <b>Результат проверки: \${escapeHtml(countryName)}</b>\`,
+    \`HTTP CONNECT подтверждён: <b>\${okCount}/\${results.length}</b>\`,
+  ].join("\\n");
+  const continuationHeader = \`📋 <b>Результат проверки: \${escapeHtml(countryName)} (продолжение)</b>\`;
+  const footer = \`<i>Проверка идёт с Cloudflare Worker через CONNECT к example.com:443, не с телефона/ПК. Маршрут с устройства может отличаться; результат не гарантирует доступ к каждому VPN-узлу.</i>\`;
+
   const buttons = [];
-  if (selected && results[0]?.ok) buttons.push([{ text: "✅ Использовать этот прокси", callback_data: `px_select_${platform}_${index}_${onlyServer}` }]);
-  buttons.push([{ text: "🔄 Проверить снова", callback_data: onlyServer >= 0 ? `px_check_one_${platform}_${index}_${onlyServer}` : `px_check_${platform}_${index}` }]);
-  buttons.push([{ text: "⬅️ К стране", callback_data: `px_country_${platform}_${index}` }]);
-  await sendMessage(cfg.telegramToken, chatId, summary, { inline_keyboard: buttons });
+  if (selected && results[0]?.ok) buttons.push([{ text: "✅ Использовать этот прокси", callback_data: \`px_select_\${platform}_\${index}_\${onlyServer}\` }]);
+  buttons.push([{ text: "🔄 Проверить снова", callback_data: onlyServer >= 0 ? \`px_check_one_\${platform}_\${index}_\${onlyServer}\` : \`px_check_\${platform}_\${index}\` }]);
+  buttons.push([{ text: "⬅️ К стране", callback_data: \`px_country_\${platform}_\${index}\` }]);
+
+  const blocks = results.map((item) => {
+    const endpoint = String(item.endpoint || "адрес не указан").slice(0, 180);
+    const reason = String(item.reason || "Причина не указана").slice(0, 180);
+    const elapsed = Number.isFinite(item.ms) ? \` — \${Math.max(0, Math.round(item.ms))} мс\` : "";
+    const status = item.ok
+      ? \`🟢 HTTP CONNECT работает — <b>\${Math.max(0, Math.round(item.ms || 0))} мс</b>\`
+      : \`🔴 \${escapeHtml(reason)}\${elapsed}\`;
+    return \`<code>\${escapeHtml(endpoint)}</code>\\n\${status}\`;
+  });
+
+  // Build chunks using whole result blocks, so no HTML tag is ever cut in half.
+  const messages = [];
+  let currentHeader = header;
+  let currentBlocks = [];
+  let currentLength = currentHeader.length + 2 + footer.length;
+  for (const block of blocks) {
+    const additionLength = 2 + block.length;
+    if (currentBlocks.length && currentLength + additionLength > MAX_REPORT_LENGTH) {
+      messages.push(\`\${currentHeader}\\n\\n\${currentBlocks.join("\\n\\n")}\`);
+      currentHeader = continuationHeader;
+      currentBlocks = [];
+      currentLength = currentHeader.length + 2 + footer.length;
+    }
+    currentBlocks.push(block);
+    currentLength += additionLength;
+  }
+  messages.push(\`\${currentHeader}\\n\\n\${currentBlocks.join("\\n\\n")}\\n\\n\${footer}\`);
+
+  // Send sequentially; attach the action keyboard only to the last part.
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+    const isLast = messageIndex === messages.length - 1;
+    await sendMessage(
+      cfg.telegramToken,
+      chatId,
+      messages[messageIndex],
+      isLast ? { inline_keyboard: buttons } : { inline_keyboard: [] }
+    );
+  }
 }
 
 async function selectProxyAfterCheck(cfg, chatId, platform, countryIndex, serverIndex) {
