@@ -26,8 +26,8 @@ OUTPUT_FILE = "src/proxy-list.txt"
 FETCH_TIMEOUT = 15
 WORKER_CHECK_URL = "https://phantom-crete-zloy.novogodniysait.workers.dev/proxy-collector/check"
 OIDC_AUDIENCE = "steklo-http-proxy-collector"
-CHECK_BATCH_SIZE = 25
-CHECK_REQUEST_WORKERS = 4
+CHECK_BATCH_SIZE = 8
+CHECK_REQUEST_WORKERS = 8
 GROUP_SIZE = 25
 MAX_SOURCE_BYTES = 4_000_000
 MAX_PER_SOURCE = 900
@@ -151,7 +151,7 @@ def check_batch_with_worker(batch: list[str]) -> list[tuple[str, float]]:
     # Each batch is checked by the Worker with the same four-way concurrency
     # and per-operation timeout used by the interactive bot checker.
     try:
-        with urlopen(request, timeout=60) as response:
+        with urlopen(request, timeout=90) as response:
             result = json.loads(response.read(500_000).decode("utf-8"))
     except HTTPError as error:
         detail = error.read(1000).decode("utf-8", errors="replace")
@@ -191,11 +191,12 @@ def check_candidates_via_worker(candidates: list[str]) -> list[tuple[str, float]
         return []
 
     print(
-        f"[check] Sending {len(candidates)} candidates in {len(batches)} batches "
+        f"[check] Sending {len(candidates)} candidates in {len(batches)} batches of "
+        f"up to {CHECK_BATCH_SIZE} to the bot Cloudflare Worker; output groups remain {GROUP_SIZE}... "
         "to the bot's Cloudflare Worker..."
     )
 
-    # Validate the Worker endpoint and OIDC trust before scheduling all batches.
+    # Validate the Worker endpoint and OIDC trust with a small first batch before scheduling the rest.
     working = check_batch_with_worker(batches[0])
     completed = 1
     print(f"[check] {completed}/{len(batches)} batches completed; {len(working)} passed")
