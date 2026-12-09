@@ -111,6 +111,7 @@ def check_batch_with_worker(batch: list[str], identity_token: str) -> list[tuple
             "Authorization": f"Bearer {identity_token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "User-Agent": "StekloVPN-HTTP-Proxy-Collector/1.0",
         },
         method="POST",
     )
