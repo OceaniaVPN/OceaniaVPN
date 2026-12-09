@@ -53,7 +53,7 @@ export async function verifyCollectorOidcRequest(request) {
         claims.repository !== EXPECTED_REPOSITORY ||
         claims.ref !== EXPECTED_REF ||
         claims.workflow_ref !== EXPECTED_WORKFLOW ||
-        claims.sub !== "repo:OceaniaVPN/OceaniaVPN:ref:refs/heads/main" ||
+        claims.sub !== "repo:OceaniaVPN@317634267/OceaniaVPN@1336147241:ref:refs/heads/main" ||
         !Number.isFinite(claims.exp) || claims.exp <= now ||
         (Number.isFinite(claims.nbf) && claims.nbf > now + 30) ||
         (Number.isFinite(claims.iat) && claims.iat > now + 60)) {
