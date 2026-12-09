@@ -289,7 +289,7 @@ export async function checkProxyTcp(endpoint) {
     return {
       ok: true,
       ms: Date.now() - started,
-      reason: \`${proxy.protocol.toUpperCase()} CONNECT + TLS + HTTP ${httpStatus}\`,
+      reason: `${proxy.protocol.toUpperCase()} CONNECT + TLS + HTTP ${httpStatus}`,
       protocol: proxy.protocol,
       httpStatus,
     };
@@ -299,7 +299,7 @@ export async function checkProxyTcp(endpoint) {
       ok: false,
       ms: Date.now() - started,
       reason: /timeout|deadline/i.test(message)
-        ? \`Тайм-аут ${TIMEOUT_MS} мс при подключении через прокси\`
+        ? `Тайм-аут ${TIMEOUT_MS} мс при подключении через прокси`
         : message.slice(0, 180) || "Не удалось установить соединение",
       protocol: proxy.protocol,
     };
