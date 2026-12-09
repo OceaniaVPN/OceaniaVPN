@@ -1,6 +1,9 @@
 # Generated: 2026-12-09T17:36:40Z
 # Verified HTTP CONNECT proxies: 102 / 3200 candidates
 # Group size: 25; each proxy passed bot-equivalent CONNECT + TLS + HTTP validation.
+random
+pswaorendzkaqd:h6ywpkpi3bvn41u@gate1179.psnode.me:3130
+47.242.108.47:3128
 🌐 HTTP — группа 1 (25)
 138.68.60.8:3128
 167.99.8.113:8013
