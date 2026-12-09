@@ -723,7 +723,7 @@ export default {
     }
 
     if (request.method === "POST") {
-      if (url.pathname === "/internal/proxy-check") {
+      if (url.pathname === "/proxy-collector/check") {
         if (!(await verifyCollectorOidcRequest(request))) {
           return new Response("Unauthorized", {
             status: 401,
