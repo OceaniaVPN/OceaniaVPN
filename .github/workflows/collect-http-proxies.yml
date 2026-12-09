@@ -18,7 +18,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: http-proxy-collector
+  group: http-proxy-collector-v2
   cancel-in-progress: true
 
 jobs:
