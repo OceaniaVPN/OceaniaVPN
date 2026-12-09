@@ -271,6 +271,7 @@ export async function checkProxyTcp(endpoint) {
   try {
     // Connect to the proxy endpoint itself; do not pass a proxy URL to connect().
     socket = connectTcpSocket(proxy.hostname, proxy.port);
+    await withTimeout(socket.opened, TIMEOUT_MS);
 
     // An HTTPS proxy uses TLS to its own host before CONNECT.
     if (proxy.protocol === "https") {
