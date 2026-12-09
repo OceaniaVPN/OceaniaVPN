@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Collect public HTTP proxy candidates and keep only working HTTPS CONNECT proxies.
-
-The checker performs one bounded HTTPS GET through each candidate. It never
-scans address ranges: candidates come only from the public text feeds below.
-"""
+"""Collect public HTTP proxy candidates and verify them from the bot Cloudflare Worker."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -11,6 +7,7 @@ import ipaddress
 import json
 import os
 from datetime import datetime, timezone
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
@@ -24,7 +21,7 @@ FEEDS = [
 
 OUTPUT_FILE = "src/proxy-list.txt"
 FETCH_TIMEOUT = 15
-WORKER_CHECK_URL = "https://phantom-crete-zloy.novogodniysait.workers.dev/internal/proxy-check"
+WORKER_CHECK_URL = "https://phantom-crete-zloy.novogodniysait.workers.dev/proxy-collector/check"
 OIDC_AUDIENCE = "steklo-http-proxy-collector"
 CHECK_BATCH_SIZE = 25
 CHECK_REQUEST_WORKERS = 8
@@ -119,8 +116,12 @@ def check_batch_with_worker(batch: list[str], identity_token: str) -> list[tuple
     )
     # Each batch is checked by the Worker with the same four-way concurrency
     # and per-operation timeout used by the interactive bot checker.
-    with urlopen(request, timeout=180) as response:
-        result = json.loads(response.read(500_000).decode("utf-8"))
+    try:
+        with urlopen(request, timeout=180) as response:
+            result = json.loads(response.read(500_000).decode("utf-8"))
+    except HTTPError as error:
+        detail = error.read(1000).decode("utf-8", errors="replace")
+        raise RuntimeError(f"Worker returned HTTP {error.code}: {detail[:300]}") from error
 
     results = result.get("results") if isinstance(result, dict) else None
     if not isinstance(results, list) or len(results) != len(batch):
