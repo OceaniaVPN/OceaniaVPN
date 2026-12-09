@@ -262,18 +262,15 @@ async function probeHttpResponse(socket, hostname) {
   }
 }
 
-export async function checkProxyTcp(endpoint) {
-  const proxy = parseHttpProxyEndpoint(endpoint);
-  if (!proxy) return { ok: false, ms: null, reason: "Некорректный или отсутствующий в списке адрес" };
-
+async function checkParsedProxyTcp(endpoint, proxy) {
   const started = Date.now();
   let socket = null;
   try {
-    // Connect to the proxy endpoint itself; do not pass a proxy URL to connect().
+    // This is the same Cloudflare TCP -> CONNECT -> target TLS -> HTTP test
+    // used by the bot when a user checks a proxy.
     socket = connectTcpSocket(proxy.hostname, proxy.port);
     await withTimeout(socket.opened, TIMEOUT_MS);
 
-    // An HTTPS proxy uses TLS to its own host before CONNECT.
     if (proxy.protocol === "https") {
       socket = upgradeSocketToTls(socket, proxy.hostname);
     }
@@ -284,7 +281,6 @@ export async function checkProxyTcp(endpoint) {
       await httpConnectTunnel(socket, "example.com", 443);
     }
 
-    // The proxy tunnel is now open; negotiate TLS with the target website.
     socket = upgradeSocketToTls(socket, "example.com");
     const httpStatus = await probeHttpResponse(socket, "example.com");
     return {
@@ -309,6 +305,24 @@ export async function checkProxyTcp(endpoint) {
       try { await socket.close(); } catch {}
     }
   }
+}
+
+// Normal bot checks accept only endpoints already in the published proxy list.
+export async function checkProxyTcp(endpoint) {
+  const proxy = parseHttpProxyEndpoint(endpoint);
+  if (!proxy) return { ok: false, ms: null, reason: "Некорректный или отсутствующий в списке адрес" };
+  return checkParsedProxyTcp(endpoint, proxy);
+}
+
+// The scheduled collector submits fresh candidates to this same Worker.
+// It uses the identical transport/test function, but candidates do not need
+// to be present in the currently published list yet.
+export async function checkProxyTcpCandidate(endpoint) {
+  const proxy = parseEndpointShape(endpoint);
+  if (!proxy || proxy.protocol !== "http") {
+    return { ok: false, ms: null, reason: "Некорректный HTTP proxy endpoint" };
+  }
+  return checkParsedProxyTcp(endpoint, proxy);
 }
 
 async function mapLimit(items, limit, fn) {
