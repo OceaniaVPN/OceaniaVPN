@@ -8,12 +8,10 @@ from __future__ import annotations
 
 import concurrent.futures
 import ipaddress
+import json
 import os
-import socket
-import ssl
-import time
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 FEEDS = [
@@ -25,15 +23,15 @@ FEEDS = [
 ]
 
 OUTPUT_FILE = "src/proxy-list.txt"
-TEST_HOST = "example.com"
-TEST_PORT = 443
 FETCH_TIMEOUT = 15
-PROXY_TIMEOUT = 3.5
+WORKER_CHECK_URL = "https://phantom-crete-zloy.novogodniysait.workers.dev/internal/proxy-check"
+OIDC_AUDIENCE = "steklo-http-proxy-collector"
+CHECK_BATCH_SIZE = 25
+CHECK_REQUEST_WORKERS = 8
 GROUP_SIZE = 25
 MAX_SOURCE_BYTES = 4_000_000
 MAX_PER_SOURCE = 900
 MAX_CANDIDATES = 3_200
-MAX_WORKERS = 48
 MAX_OUTPUT = 1_000
 
 
@@ -83,55 +81,106 @@ def fetch_feed(url: str) -> list[str]:
     return found
 
 
-def _read_http_headers(sock: socket.socket, limit: int = 16384) -> str:
-    data = bytearray()
-    while b"\r\n\r\n" not in data and len(data) < limit:
-        chunk = sock.recv(min(4096, limit - len(data)))
-        if not chunk:
-            break
-        data.extend(chunk)
-    return data.decode("iso-8859-1", errors="replace")
+def get_github_oidc_token() -> str:
+    """Get a short-lived GitHub Actions identity token for the Cloudflare Worker."""
+    request_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
+    request_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
+    if not request_url or not request_token:
+        raise RuntimeError(
+            "GitHub OIDC token is unavailable. The workflow must grant id-token: write."
+        )
+
+    separator = "&" if "?" in request_url else "?"
+    token_url = request_url + separator + urlencode({"audience": OIDC_AUDIENCE})
+    request = Request(token_url, headers={
+        "Authorization": f"Bearer {request_token}",
+        "Accept": "application/json",
+    })
+    with urlopen(request, timeout=15) as response:
+        payload = json.loads(response.read(100_000).decode("utf-8"))
+    token = payload.get("value")
+    if not isinstance(token, str) or not token:
+        raise RuntimeError("GitHub OIDC response did not contain an identity token")
+    return token
 
 
-def check_proxy(endpoint: str) -> tuple[str, float] | None:
-    """Use the same TCP -> HTTP CONNECT -> TLS -> HTTP sequence as the bot."""
-    host, port_text = endpoint.rsplit(":", 1)
-    port = int(port_text)
-    started = time.perf_counter()
-    raw = None
-    try:
-        raw = socket.create_connection((host, port), timeout=PROXY_TIMEOUT)
-        raw.settimeout(PROXY_TIMEOUT)
-        request = (f"CONNECT {TEST_HOST}:{TEST_PORT} HTTP/1.1\r\n"
-                   f"Host: {TEST_HOST}:{TEST_PORT}\r\n"
-                   "Proxy-Connection: Keep-Alive\r\n\r\n")
-        raw.sendall(request.encode("ascii"))
-        connect_response = _read_http_headers(raw, 8192)
-        status_line = connect_response.splitlines()[0] if connect_response else ""
-        parts = status_line.split()
-        if len(parts) < 2 or not parts[1].isdigit() or int(parts[1]) != 200:
-            return None
-        context = ssl.create_default_context()
-        raw = context.wrap_socket(raw, server_hostname=TEST_HOST)
-        raw.settimeout(PROXY_TIMEOUT)
-        request = (f"GET / HTTP/1.1\r\nHost: {TEST_HOST}\r\n"
-                   "User-Agent: StekloVPN-ProxyCheck/1.0\r\n"
-                   "Accept: */*\r\nConnection: close\r\n\r\n")
-        raw.sendall(request.encode("ascii"))
-        response = _read_http_headers(raw)
-        response_line = response.splitlines()[0] if response else ""
-        response_parts = response_line.split()
-        if len(response_parts) < 2 or not response_parts[1].isdigit():
-            return None
-        return endpoint, round((time.perf_counter() - started) * 1000, 1)
-    except Exception:
-        return None
-    finally:
-        if raw is not None:
+def check_batch_with_worker(batch: list[str], identity_token: str) -> list[tuple[str, float]]:
+    """Ask the bot's own Cloudflare Worker to perform the real proxy check."""
+    payload = json.dumps({"endpoints": batch}).encode("utf-8")
+    request = Request(
+        WORKER_CHECK_URL,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {identity_token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    # Each batch is checked by the Worker with the same four-way concurrency
+    # and per-operation timeout used by the interactive bot checker.
+    with urlopen(request, timeout=180) as response:
+        result = json.loads(response.read(500_000).decode("utf-8"))
+
+    results = result.get("results") if isinstance(result, dict) else None
+    if not isinstance(results, list) or len(results) != len(batch):
+        raise RuntimeError("Cloudflare Worker returned an incomplete proxy-check batch")
+
+    expected = set(batch)
+    received: set[str] = set()
+    working: list[tuple[str, float]] = []
+    for item in results:
+        if not isinstance(item, dict):
+            raise RuntimeError("Cloudflare Worker returned a malformed proxy result")
+        endpoint = item.get("endpoint")
+        if endpoint not in expected or endpoint in received:
+            raise RuntimeError("Cloudflare Worker returned an unexpected or duplicate endpoint")
+        received.add(endpoint)
+        if item.get("ok") is True:
+            latency = item.get("ms")
+            if not isinstance(latency, (int, float)) or latency < 0:
+                raise RuntimeError("Cloudflare Worker returned an invalid proxy latency")
+            working.append((endpoint, float(latency)))
+
+    if received != expected:
+        raise RuntimeError("Cloudflare Worker omitted one or more proxy candidates")
+    return working
+
+
+def check_candidates_via_worker(candidates: list[str], identity_token: str) -> list[tuple[str, float]]:
+    batches = [
+        candidates[offset:offset + CHECK_BATCH_SIZE]
+        for offset in range(0, len(candidates), CHECK_BATCH_SIZE)
+    ]
+    print(
+        f"[check] Sending {len(candidates)} candidates in {len(batches)} batches "
+        "to the bot's Cloudflare Worker..."
+    )
+    working: list[tuple[str, float]] = []
+    completed = 0
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(CHECK_REQUEST_WORKERS, len(batches))
+    ) as pool:
+        futures = {
+            pool.submit(check_batch_with_worker, batch, identity_token): batch
+            for batch in batches
+        }
+        for future in concurrent.futures.as_completed(futures):
+            batch = futures[future]
             try:
-                raw.close()
-            except OSError:
-                pass
+                working.extend(future.result())
+            except Exception as error:
+                raise RuntimeError(
+                    f"Cloudflare Worker check failed for batch starting at "
+                    f"{batch[0]}: {error}"
+                ) from error
+            completed += 1
+            if completed % 8 == 0 or completed == len(batches):
+                print(
+                    f"[check] {completed}/{len(batches)} batches completed; "
+                    f"{len(working)} passed"
+                )
+    return working
 
 
 def main() -> None:
@@ -160,26 +209,14 @@ def main() -> None:
     if not candidates:
         raise SystemExit("No candidates could be collected; existing proxy-list.txt was left unchanged.")
 
-    print(f"[check] Testing {len(candidates)} candidates with HTTPS CONNECT...")
-    working: list[tuple[str, float]] = []
-    completed = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {pool.submit(check_proxy, endpoint): endpoint for endpoint in candidates}
-        for future in concurrent.futures.as_completed(futures):
-            completed += 1
-            result = future.result()
-            if result:
-                working.append(result)
-            if completed % 250 == 0:
-                print(f"[check] {completed}/{len(candidates)} checked; {len(working)} working")
+    try:
+        identity_token = get_github_oidc_token()
+        working = check_candidates_via_worker(candidates, identity_token)
+    except Exception as error:
+        raise SystemExit(f"Cloudflare Worker verification failed; existing list was left unchanged: {error}") from error
 
     working.sort(key=lambda item: item[1])
     working = working[:MAX_OUTPUT]
-    if not working:
-        raise SystemExit(
-            "No candidate passed HTTPS CONNECT + Cloudflare trace validation; "
-            "existing proxy-list.txt was left unchanged."
-        )
 
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [
@@ -197,10 +234,12 @@ def main() -> None:
     with open(OUTPUT_FILE, "w", encoding="utf-8", newline="\n") as file:
         file.write(content)
 
-    fastest = working[0][1]
-    median = working[len(working) // 2][1]
-    print(f"[result] {len(working)} verified proxies saved to {OUTPUT_FILE}")
-    print(f"[result] fastest={fastest} ms; median={median} ms")
+    fastest = working[0][1] if working else None
+    median = working[len(working) // 2][1] if working else None
+    fastest_label = f"{fastest} ms" if fastest is not None else "n/a"
+    median_label = f"{median} ms" if median is not None else "n/a"
+    print(f"[result] {len(working)} Cloudflare-verified proxies saved to {OUTPUT_FILE}")
+    print(f"[result] fastest={fastest_label}; median={median_label}")
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
@@ -208,8 +247,8 @@ def main() -> None:
             summary.write("# HTTP proxy collector\n\n")
             summary.write(f"- Candidates collected: **{len(candidates)}**\n")
             summary.write(f"- Passed HTTPS CONNECT check: **{len(working)}**\n")
-            summary.write(f"- Fastest response: **{fastest} ms**\n")
-            summary.write(f"- Median response: **{median} ms**\n")
+            summary.write(f"- Fastest response: **{fastest_label}**\n")
+            summary.write(f"- Median response: **{median_label}**\n")
             summary.write(f"- Updated: **{generated}**\n\n")
             summary.write("| Feed | New candidates |\n|---|---:|\n")
             for feed, count in feed_stats:
