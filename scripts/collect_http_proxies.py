@@ -2,10 +2,13 @@
 """Collect public HTTP proxy candidates and verify them from the bot Cloudflare Worker."""
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import ipaddress
 import json
 import os
+import threading
+import time
 from datetime import datetime, timezone
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -24,12 +27,17 @@ FETCH_TIMEOUT = 15
 WORKER_CHECK_URL = "https://phantom-crete-zloy.novogodniysait.workers.dev/proxy-collector/check"
 OIDC_AUDIENCE = "steklo-http-proxy-collector"
 CHECK_BATCH_SIZE = 25
-CHECK_REQUEST_WORKERS = 8
+CHECK_REQUEST_WORKERS = 4
 GROUP_SIZE = 25
 MAX_SOURCE_BYTES = 4_000_000
 MAX_PER_SOURCE = 900
 MAX_CANDIDATES = 3_200
 MAX_OUTPUT = 1_000
+OIDC_REFRESH_SKEW_SECONDS = 60
+
+_oidc_token_cache: str | None = None
+_oidc_token_refresh_at = 0.0
+_oidc_token_lock = threading.Lock()
 
 
 def normalize_candidate(raw: str) -> str | None:
@@ -79,29 +87,50 @@ def fetch_feed(url: str) -> list[str]:
 
 
 def get_github_oidc_token() -> str:
-    """Get a short-lived GitHub Actions identity token for the Cloudflare Worker."""
-    request_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
-    request_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
-    if not request_url or not request_token:
-        raise RuntimeError(
-            "GitHub OIDC token is unavailable. The workflow must grant id-token: write."
-        )
+    """Get and cache a GitHub OIDC token only until shortly before its expiry."""
+    global _oidc_token_cache, _oidc_token_refresh_at
 
-    parts = urlsplit(request_url)
-    query = dict(parse_qsl(parts.query, keep_blank_values=True))
-    query["audience"] = OIDC_AUDIENCE
-    token_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
-    request = Request(token_url, headers={
-        "Authorization": f"Bearer {request_token}",
-        "Accept": "application/json",
-    })
-    with urlopen(request, timeout=15) as response:
-        payload = json.loads(response.read(100_000).decode("utf-8"))
-    token = payload.get("value")
-    if not isinstance(token, str) or not token:
-        raise RuntimeError("GitHub OIDC response did not contain an identity token")
+    with _oidc_token_lock:
+        now = time.time()
+        if _oidc_token_cache and now < _oidc_token_refresh_at:
+            return _oidc_token_cache
 
-    return token
+        request_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
+        request_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
+        if not request_url or not request_token:
+            raise RuntimeError(
+                "GitHub OIDC token is unavailable. The workflow must grant id-token: write."
+            )
+
+        parts = urlsplit(request_url)
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query["audience"] = OIDC_AUDIENCE
+        token_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+        request = Request(token_url, headers={
+            "Authorization": f"Bearer {request_token}",
+            "Accept": "application/json",
+        })
+        with urlopen(request, timeout=15) as response:
+            payload = json.loads(response.read(100_000).decode("utf-8"))
+        token = payload.get("value")
+        if not isinstance(token, str) or not token:
+            raise RuntimeError("GitHub OIDC response did not contain an identity token")
+
+        # Read exp only to decide when to refresh the cache. The Worker still
+        # validates the JWT signature and every trust claim independently.
+        try:
+            payload_segment = token.split(".")[1]
+            decoded = base64.urlsafe_b64decode(
+                payload_segment + "=" * ((4 - len(payload_segment) % 4) % 4)
+            )
+            claims = json.loads(decoded.decode("utf-8"))
+            expiry = float(claims["exp"])
+        except (IndexError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            raise RuntimeError("GitHub OIDC token has no valid exp claim") from error
+
+        _oidc_token_cache = token
+        _oidc_token_refresh_at = max(now, expiry - OIDC_REFRESH_SKEW_SECONDS)
+        return token
 
 
 def check_batch_with_worker(batch: list[str], identity_token: str) -> list[tuple[str, float]]:
