@@ -33,7 +33,7 @@ async function getSigningKeys() {
 }
 
 export async function verifyCollectorOidcRequest(request) {
-  const fail = (reason) => ({ ok: false, reason });
+  const fail = (reason) => { console.warn("[ProxyCollector] OIDC rejected:", reason); return false; };
   try {
     const authorization = request.headers.get("authorization") || "";
     const match = authorization.match(/^Bearer\s+([A-Za-z0-9._-]+)$/i);
@@ -79,7 +79,8 @@ export async function verifyCollectorOidcRequest(request) {
       decodeBase64Url(segments[2]),
       signedContent,
     );
-    return verified ? { ok: true, reason: "ok" } : fail("signature-invalid");
+    if (!verified) return fail("signature-invalid");
+    return true;
   } catch (error) {
     console.warn("[ProxyCollector] GitHub OIDC verification failed:", error?.message || error);
     return fail("verifier-error");
