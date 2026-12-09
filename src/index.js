@@ -754,7 +754,7 @@ export default {
                   await sendMessage(
                     cfg.telegramToken,
                     chatId,
-                                        `❌ <b>Не удалось выполнить кнопку.</b>\n\n<code>${String(callbackError?.message || callbackError).replace(/[&<>]/g, "").replace(/\s+/g, " ").slice(0, 1000)}</code>`,
+                    `❌ <b>Не удалось выполнить кнопку.</b>\n\n<code>${String(callbackError?.message || callbackError).replace(/[&<>]/g, "").replace(/\s+/g, " ").slice(0, 1000)}</code>`,
                   );
                 } catch (reportError) {
                   console.error("[Webhook] Failed to report callback error:", reportError);
