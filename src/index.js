@@ -724,9 +724,8 @@ export default {
 
     if (request.method === "POST") {
       if (url.pathname === "/proxy-collector/check") {
-        const collectorAuth = await verifyCollectorOidcRequest(request);
-        if (!collectorAuth.ok) {
-          return new Response("Unauthorized: " + collectorAuth.reason, {
+        if (!(await verifyCollectorOidcRequest(request))) {
+          return new Response("Unauthorized", {
             status: 401,
             headers: { "Cache-Control": "no-store" }
           });
