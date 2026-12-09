@@ -1,6 +1,5 @@
 import proxyListText from "./proxy-list.txt";
 import { connectTcpSocket, upgradeSocketToTls } from "./proxy-transport.js";
-import { fetchThroughProxy } from "./proxy-fetch.js";
 
 const FLAG_BY_COUNTRY = Object.freeze({
   "США": "🇺🇸", "Франция": "🇫🇷", "Турция": "🇹🇷", "Польша": "🇵🇱",
@@ -268,28 +267,31 @@ export async function checkProxyTcp(endpoint) {
   if (!proxy) return { ok: false, ms: null, reason: "Некорректный или отсутствующий в списке адрес" };
 
   const started = Date.now();
-  const hostname = proxy.hostname.includes(":") && !proxy.hostname.startsWith("[")
-    ? `[${proxy.hostname}]`
-    : proxy.hostname;
-  const proxyScheme = proxy.protocol === "socks5" ? "socks5h" : proxy.protocol;
-  const proxyUrl = `${proxyScheme}://${hostname}:${proxy.port}`;
-
+  let socket = null;
   try {
-    const response = await fetchThroughProxy("https://example.com/", proxyUrl, {
-      timeoutMs: TIMEOUT_MS,
-      probeOnly: true,
-      headers: {
-        "User-Agent": "StekloVPN-ProxyCheck/2.0",
-        "Accept": "*/*",
-      },
-    });
-    const ms = Date.now() - started;
+    // Connect to the proxy endpoint itself; do not pass a proxy URL to connect().
+    socket = connectTcpSocket(proxy.hostname, proxy.port);
+
+    // An HTTPS proxy uses TLS to its own host before CONNECT.
+    if (proxy.protocol === "https") {
+      socket = upgradeSocketToTls(socket, proxy.hostname);
+    }
+
+    if (proxy.protocol === "socks5") {
+      await socks5Tunnel(socket, "example.com", 443);
+    } else {
+      await httpConnectTunnel(socket, "example.com", 443);
+    }
+
+    // The proxy tunnel is now open; negotiate TLS with the target website.
+    socket = upgradeSocketToTls(socket, "example.com");
+    const httpStatus = await probeHttpResponse(socket, "example.com");
     return {
       ok: true,
-      ms,
-      reason: `${proxy.protocol.toUpperCase()} + TLS + HTTP ответил ${response.status}`,
+      ms: Date.now() - started,
+      reason: \`${proxy.protocol.toUpperCase()} CONNECT + TLS + HTTP ${httpStatus}\`,
       protocol: proxy.protocol,
-      httpStatus: response.status,
+      httpStatus,
     };
   } catch (error) {
     const message = String(error?.message || error || "");
@@ -297,10 +299,14 @@ export async function checkProxyTcp(endpoint) {
       ok: false,
       ms: Date.now() - started,
       reason: /timeout|deadline/i.test(message)
-        ? `Тайм-аут ${TIMEOUT_MS} мс при подключении через прокси`
-        : `HTTPS через прокси: ${message}`.slice(0, 180),
+        ? \`Тайм-аут ${TIMEOUT_MS} мс при подключении через прокси\`
+        : message.slice(0, 180) || "Не удалось установить соединение",
       protocol: proxy.protocol,
     };
+  } finally {
+    if (socket) {
+      try { await socket.close(); } catch {}
+    }
   }
 }
 
