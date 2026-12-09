@@ -2,7 +2,6 @@
 """Collect public HTTP proxy candidates and verify them from the bot Cloudflare Worker."""
 from __future__ import annotations
 
-import base64
 import concurrent.futures
 import ipaddress
 import json
@@ -102,20 +101,6 @@ def get_github_oidc_token() -> str:
     if not isinstance(token, str) or not token:
         raise RuntimeError("GitHub OIDC response did not contain an identity token")
 
-    # Log only non-secret identity claims while diagnosing Worker authorization.
-    try:
-        encoded_claims = token.split(".")[1]
-        decoded_claims = base64.urlsafe_b64decode(
-            encoded_claims + "=" * ((4 - len(encoded_claims) % 4) % 4)
-        )
-        claims = json.loads(decoded_claims.decode("utf-8"))
-        safe_claims = {
-            key: claims.get(key)
-            for key in ("iss", "aud", "sub", "repository", "ref", "workflow_ref")
-        }
-        print("[oidc] token identity claims:", json.dumps(safe_claims, sort_keys=True))
-    except Exception:
-        print("[oidc] Could not decode identity claim metadata")
     return token
 
 
