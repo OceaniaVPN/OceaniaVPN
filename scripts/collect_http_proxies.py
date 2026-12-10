@@ -7,6 +7,8 @@ import concurrent.futures
 import ipaddress
 import json
 import os
+import socket
+import ssl
 import threading
 import time
 from datetime import datetime, timezone
@@ -34,6 +36,17 @@ MAX_PER_SOURCE = 900
 MAX_CANDIDATES = 3_200
 MAX_OUTPUT = 1_000
 OIDC_REFRESH_SKEW_SECONDS = 60
+LOCAL_CHECK_TIMEOUT = 5.0
+LOCAL_CHECK_WORKERS = 64
+LOCAL_TARGET_HOST = "example.com"
+LOCAL_TARGET_PORT = 443
+# HTTP codes that mean the Worker endpoint is missing/not deployed or rejects
+# our token. They are not temporary: use local verification instead of failing.
+WORKER_UNAVAILABLE_CODES = {400, 401, 403, 404, 405, 410, 413, 530}
+
+
+class WorkerUnavailable(RuntimeError):
+    """The Cloudflare Worker cannot verify proxies (not deployed, auth rejected, down)."""
 
 _oidc_token_cache: str | None = None
 _oidc_token_refresh_at = 0.0
@@ -98,7 +111,7 @@ def get_github_oidc_token(force_refresh: bool = False) -> str:
         request_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
         request_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
         if not request_url or not request_token:
-            raise RuntimeError(
+            raise WorkerUnavailable(
                 "GitHub OIDC token is unavailable. The workflow must grant id-token: write."
             )
 
@@ -161,6 +174,8 @@ def check_batch_with_worker(batch: list[str]) -> list[tuple[str, float]]:
         except HTTPError as error:
             detail = error.read(1000).decode("utf-8", errors="replace")
             last_error = RuntimeError(f"Worker returned HTTP {error.code}: {detail[:300]}")
+            if error.code in WORKER_UNAVAILABLE_CODES and error.code != 401:
+                raise WorkerUnavailable(str(last_error)) from error
             if error.code not in {401, 408, 425, 429, 500, 502, 503, 504}:
                 raise last_error from error
         except (URLError, TimeoutError, OSError) as error:
@@ -175,7 +190,7 @@ def check_batch_with_worker(batch: list[str]) -> list[tuple[str, float]]:
             time.sleep(delay)
 
     if result is None:
-        raise RuntimeError(f"Worker batch failed after 4 attempts: {last_error}")
+        raise WorkerUnavailable(f"Worker batch failed after 4 attempts: {last_error}")
 
     results = result.get("results") if isinstance(result, dict) else None
     if not isinstance(results, list) or len(results) != len(batch):
@@ -199,6 +214,82 @@ def check_batch_with_worker(batch: list[str]) -> list[tuple[str, float]]:
 
     if received != expected:
         raise RuntimeError("Cloudflare Worker omitted one or more proxy candidates")
+    return working
+
+
+def _read_http_head(sock, limit: int = 16384) -> str:
+    data = b""
+    while b"\r\n\r\n" not in data and len(data) < limit:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    return data.decode("latin-1", errors="replace")
+
+
+def check_endpoint_locally(endpoint: str) -> float | None:
+    """Same test as the Worker: TCP -> HTTP CONNECT -> target TLS -> HTTP response.
+
+    Returns latency in ms, or None when the proxy does not pass.
+    """
+    host, _, port_text = endpoint.rpartition(":")
+    started = time.monotonic()
+    raw = None
+    try:
+        raw = socket.create_connection((host, int(port_text)), timeout=LOCAL_CHECK_TIMEOUT)
+        raw.settimeout(LOCAL_CHECK_TIMEOUT)
+        target = f"{LOCAL_TARGET_HOST}:{LOCAL_TARGET_PORT}"
+        raw.sendall(
+            f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"
+            "Proxy-Connection: Keep-Alive\r\n\r\n".encode("ascii")
+        )
+        head = _read_http_head(raw, 8192)
+        status = head.split("\n", 1)[0].split()
+        if len(status) < 2 or not status[0].upper().startswith("HTTP/") or status[1] != "200":
+            return None
+
+        context = ssl.create_default_context()
+        with context.wrap_socket(raw, server_hostname=LOCAL_TARGET_HOST) as tls:
+            raw = None  # ownership moved to the TLS wrapper
+            tls.settimeout(LOCAL_CHECK_TIMEOUT)
+            tls.sendall(
+                f"GET / HTTP/1.1\r\nHost: {LOCAL_TARGET_HOST}\r\n"
+                "User-Agent: StekloVPN-ProxyCheck/1.0\r\nAccept: */*\r\n"
+                "Connection: close\r\n\r\n".encode("ascii")
+            )
+            reply = _read_http_head(tls)
+            first = reply.split("\n", 1)[0].split()
+            if len(first) < 2 or not first[0].upper().startswith("HTTP/") or not first[1].isdigit():
+                return None
+        return round((time.monotonic() - started) * 1000, 1)
+    except (OSError, ssl.SSLError, ValueError, UnicodeError):
+        return None
+    finally:
+        if raw is not None:
+            try:
+                raw.close()
+            except OSError:
+                pass
+
+
+def check_candidates_locally(candidates: list[str]) -> list[tuple[str, float]]:
+    """Fallback verification run directly on the GitHub runner."""
+    print(f"[check] Local fallback: verifying {len(candidates)} candidates "
+          f"with {LOCAL_CHECK_WORKERS} threads")
+    working: list[tuple[str, float]] = []
+    done = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=LOCAL_CHECK_WORKERS) as pool:
+        futures = {pool.submit(check_endpoint_locally, ep): ep for ep in candidates}
+        for future in concurrent.futures.as_completed(futures):
+            done += 1
+            try:
+                latency = future.result()
+            except Exception:  # a single broken candidate must never stop the run
+                latency = None
+            if latency is not None:
+                working.append((futures[future], latency))
+            if done % 500 == 0 or done == len(candidates):
+                print(f"[check] local {done}/{len(candidates)} checked; {len(working)} passed")
     return working
 
 
@@ -284,26 +375,36 @@ def main() -> None:
             break
 
     if not candidates:
-        raise SystemExit("No candidates could be collected; existing proxy-list.txt was left unchanged.")
+        print("[result] WARNING no candidates could be collected; "
+              "existing proxy-list.txt was left unchanged.")
+        return
 
+    verifier = "cloudflare-worker"
     try:
         working = check_candidates_via_worker(candidates)
     except Exception as error:
-        raise SystemExit(f"Cloudflare Worker verification failed; existing list was left unchanged: {error}") from error
+        # Worker not deployed / secrets missing / token rejected / network failure:
+        # do not die, verify on the runner instead.
+        print(f"[check] WARNING Worker verification unavailable: {error}")
+        verifier = "github-runner"
+        try:
+            working = check_candidates_locally(candidates)
+        except Exception as local_error:
+            print(f"[check] WARNING local verification failed: {local_error}")
+            working = []
 
     working.sort(key=lambda item: item[1])
     working = working[:MAX_OUTPUT]
     if not working:
-        raise SystemExit(
-            "Cloudflare Worker completed the checks but no candidate passed; "
-            "existing proxy-list.txt was left unchanged."
-        )
+        print("[result] WARNING no candidate passed verification; "
+              "existing proxy-list.txt was left unchanged.")
+        return
 
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [
         f"# Generated: {generated}",
         f"# Verified HTTP CONNECT proxies: {len(working)} / {len(candidates)} candidates",
-        f"# Group size: {GROUP_SIZE}; each proxy passed bot-equivalent CONNECT + TLS + HTTP validation.",
+        f"# Group size: {GROUP_SIZE}; each proxy passed bot-equivalent CONNECT + TLS + HTTP validation ({verifier}).",
     ]
     for offset in range(0, len(working), GROUP_SIZE):
         group_number = offset // GROUP_SIZE + 1
@@ -319,7 +420,7 @@ def main() -> None:
     median = working[len(working) // 2][1] if working else None
     fastest_label = f"{fastest} ms" if fastest is not None else "n/a"
     median_label = f"{median} ms" if median is not None else "n/a"
-    print(f"[result] {len(working)} Cloudflare-verified proxies saved to {OUTPUT_FILE}")
+    print(f"[result] {len(working)} proxies verified by {verifier} saved to {OUTPUT_FILE}")
     print(f"[result] fastest={fastest_label}; median={median_label}")
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -327,7 +428,7 @@ def main() -> None:
         with open(summary_path, "a", encoding="utf-8") as summary:
             summary.write("# HTTP proxy collector\n\n")
             summary.write(f"- Candidates collected: **{len(candidates)}**\n")
-            summary.write(f"- Passed HTTPS CONNECT check: **{len(working)}**\n")
+            summary.write(f"- Passed HTTPS CONNECT check: **{len(working)}** (verifier: {verifier})\n")
             summary.write(f"- Fastest response: **{fastest_label}**\n")
             summary.write(f"- Median response: **{median_label}**\n")
             summary.write(f"- Updated: **{generated}**\n\n")
