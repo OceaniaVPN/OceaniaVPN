@@ -10,7 +10,7 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
@@ -27,7 +27,7 @@ FETCH_TIMEOUT = 15
 WORKER_CHECK_URL = "https://phantom-crete-zloy.novogodniysait.workers.dev/proxy-collector/check"
 OIDC_AUDIENCE = "steklo-http-proxy-collector"
 CHECK_BATCH_SIZE = 8
-CHECK_REQUEST_WORKERS = 8
+CHECK_REQUEST_WORKERS = 4
 GROUP_SIZE = 25
 MAX_SOURCE_BYTES = 4_000_000
 MAX_PER_SOURCE = 900
@@ -86,13 +86,13 @@ def fetch_feed(url: str) -> list[str]:
     return found
 
 
-def get_github_oidc_token() -> str:
+def get_github_oidc_token(force_refresh: bool = False) -> str:
     """Get and cache a GitHub OIDC token only until shortly before its expiry."""
     global _oidc_token_cache, _oidc_token_refresh_at
 
     with _oidc_token_lock:
         now = time.time()
-        if _oidc_token_cache and now < _oidc_token_refresh_at:
+        if not force_refresh and _oidc_token_cache and now < _oidc_token_refresh_at:
             return _oidc_token_cache
 
         request_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
@@ -135,27 +135,47 @@ def get_github_oidc_token() -> str:
 
 def check_batch_with_worker(batch: list[str]) -> list[tuple[str, float]]:
     """Ask the bot's own Cloudflare Worker to perform the real proxy check."""
-    identity_token = get_github_oidc_token()
     payload = json.dumps({"endpoints": batch}).encode("utf-8")
-    request = Request(
-        WORKER_CHECK_URL,
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {identity_token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "User-Agent": "StekloVPN-HTTP-Proxy-Collector/1.0",
-        },
-        method="POST",
-    )
-    # Each batch is checked by the Worker with the same four-way concurrency
-    # and per-operation timeout used by the interactive bot checker.
-    try:
-        with urlopen(request, timeout=90) as response:
-            result = json.loads(response.read(500_000).decode("utf-8"))
-    except HTTPError as error:
-        detail = error.read(1000).decode("utf-8", errors="replace")
-        raise RuntimeError(f"Worker returned HTTP {error.code}: {detail[:300]}") from error
+    result = None
+    last_error: Exception | None = None
+
+    # Short-lived OIDC tokens and transient Worker/network failures are retried.
+    for attempt in range(1, 5):
+        identity_token = get_github_oidc_token(force_refresh=attempt > 1)
+        request = Request(
+            WORKER_CHECK_URL,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {identity_token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "StekloVPN-HTTP-Proxy-Collector/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=90) as response:
+                result = json.loads(response.read(500_000).decode("utf-8"))
+            last_error = None
+            break
+        except HTTPError as error:
+            detail = error.read(1000).decode("utf-8", errors="replace")
+            last_error = RuntimeError(f"Worker returned HTTP {error.code}: {detail[:300]}")
+            if error.code not in {401, 408, 425, 429, 500, 502, 503, 504}:
+                raise last_error from error
+        except (URLError, TimeoutError, OSError) as error:
+            last_error = error
+
+        if attempt < 4:
+            delay = min(3 * (2 ** (attempt - 1)), 15)
+            print(
+                f"[check] Temporary Worker error on attempt {attempt}/4; "
+                f"retrying batch in {delay}s: {last_error}"
+            )
+            time.sleep(delay)
+
+    if result is None:
+        raise RuntimeError(f"Worker batch failed after 4 attempts: {last_error}")
 
     results = result.get("results") if isinstance(result, dict) else None
     if not isinstance(results, list) or len(results) != len(batch):
@@ -273,6 +293,11 @@ def main() -> None:
 
     working.sort(key=lambda item: item[1])
     working = working[:MAX_OUTPUT]
+    if not working:
+        raise SystemExit(
+            "Cloudflare Worker completed the checks but no candidate passed; "
+            "existing proxy-list.txt was left unchanged."
+        )
 
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [
