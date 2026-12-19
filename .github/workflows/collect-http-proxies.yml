@@ -35,6 +35,8 @@ jobs:
           python-version: "3.12"
 
       - name: Collect candidates and verify HTTP CONNECT
+        env:
+          PYTHONUNBUFFERED: "1"
         run: python scripts/collect_http_proxies.py
 
       - name: Commit refreshed list
@@ -49,4 +51,11 @@ jobs:
             exit 0
           fi
           git commit -m "chore: refresh verified HTTP proxy list"
-          git push
+          # Другие коммиты могли попасть в main за время сборки.
+          for attempt in 1 2 3; do
+            git pull --rebase --autostash origin main && git push && exit 0
+            echo "Push attempt $attempt failed; retrying..."
+            sleep $((attempt * 5))
+          done
+          echo "Could not push refreshed proxy list" >&2
+          exit 1
