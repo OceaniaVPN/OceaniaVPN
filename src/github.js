@@ -58,6 +58,30 @@ export async function createOrUpdateFile(cfg, filename, content, message) {
   return ghRequest(cfg, "PUT", `/contents/${cfg.configsFolder}/${filename}`, body);
 }
 
+
+
+export async function createOrUpdateServerFile(cfg, filename, content, message) {
+  if (!["BS.txt", "CHS.txt"].includes(String(filename || ""))) {
+    throw new Error("Only servers/BS.txt and servers/CHS.txt can be updated by the parser");
+  }
+  const path = `servers/${filename}`;
+  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+  const current = await ghRequest(
+    cfg,
+    "GET",
+    `/contents/${encodedPath}?ref=${encodeURIComponent(cfg.branch)}`,
+    null,
+    { allowNotFound: true }
+  );
+  const body = {
+    message,
+    content: btoa(unescape(encodeURIComponent(String(content || "")))),
+    branch: cfg.branch,
+  };
+  if (current?.sha) body.sha = current.sha;
+  return ghRequest(cfg, "PUT", `/contents/${encodedPath}`, body);
+}
+
 export async function deleteFile(cfg, filename, message) {
   const sha = await getFileSha(cfg, filename);
   if (!sha) return { message: "File not found" };
