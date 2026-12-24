@@ -887,7 +887,7 @@ export default {
       console.error("[Cron] Auto Decode error:", e);
     }
 
-    // Черновики проверяются каждую минуту, а тяжёлое обновление источников — только раз в 4 часа.
+    // Черновики проверяются каждую минуту, а обновление источников выполняется раз в час.
     if (event.cron !== "0 * * * *") return;
 
     // Refresh the endpoint list from its configured remote text source on every hourly update.
