@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseJson } from "../src/parsers.js";
-import { splitServerUris, formatServerGroup } from "../src/server-export.js";
+import { parseSubscriptionServerUris, splitServerUris, formatServerGroup } from "../src/server-export.js";
 
 test("JSON with multiple Xray outbounds becomes a URI group", () => {
   const input = {
@@ -51,4 +51,45 @@ test("server group output is a multiline Happ-compatible subscription", () => {
   assert.match(content, /vless:\/\/uuid@one\.example:443/);
   assert.match(content, /vless:\/\/uuid@two\.example:443/);
   assert.ok(content.split("\n").length >= 5);
+});
+
+
+test("subscription JSON with several Xray outbounds parses into a multiline URI group", () => {
+  const json = JSON.stringify({
+    outbounds: [
+      {
+        tag: "Node One",
+        protocol: "vless",
+        settings: {
+          address: "one.example",
+          port: 443,
+          id: "00000000-0000-4000-8000-000000000001"
+        },
+        streamSettings: {
+          network: "ws",
+          wsSettings: { path: "/ws", headers: { Host: "cdn.example" } },
+          security: "tls",
+          tlsSettings: { serverName: "cdn.example" }
+        }
+      },
+      {
+        tag: "Node Two",
+        protocol: "trojan",
+        settings: {
+          servers: [{ address: "two.example", port: 443, password: "example-secret" }]
+        },
+        streamSettings: {
+          network: "tcp",
+          security: "tls",
+          tlsSettings: { serverName: "two.example" }
+        }
+      }
+    ]
+  });
+
+  const parsed = parseSubscriptionServerUris("#profile-title: test\\n" + json);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.uris.length, 2);
+  assert.ok(parsed.uris[0].includes("://"));
+  assert.ok(parsed.uris[1].includes("://"));
 });
