@@ -51,6 +51,10 @@ jobs:
         if: steps.secrets.outputs.ready == 'true'
         run: npm install --no-audit --no-fund
 
+      - name: Run tests
+        if: steps.secrets.outputs.ready == 'true'
+        run: npm test
+
       - name: Deploy Worker
         if: steps.secrets.outputs.ready == 'true'
         run: npx wrangler deploy
