@@ -16,7 +16,7 @@ function getRemark(uri) {
 
 function isChsUri(uri) {
   const remark = getRemark(uri);
-  return /(?:^|[\\s|_\\-])(?:чс|chs|black(?:list)?)(?=$|[\\s|_\\-])/iu.test(remark);
+  return /(?:^|[\s|_\-])(?:чс|chs|black(?:list)?)(?=$|[\s|_\-])/iu.test(remark);
 }
 
 export function splitServerUris(uris) {
@@ -25,7 +25,7 @@ export function splitServerUris(uris) {
 
   for (const raw of Array.isArray(uris) ? uris : []) {
     const uri = normalizeUri(raw);
-    if (!/^(?:vless|vmess|trojan|ss|hysteria2?|hy2|tuic|wireguard|wg):\\/\\/\\S+$/i.test(uri)) continue;
+    if (!/^(?:vless|vmess|trojan|ss|hysteria2?|hy2|tuic|wireguard|wg):\/\/\S+$/i.test(uri)) continue;
     const group = isChsUri(uri) ? "CHS" : "BS";
     if (seen[group].has(uri)) continue;
     seen[group].add(uri);
@@ -89,5 +89,5 @@ export function formatServerGroup(group, uris) {
     `# Servers: ${values.length}`,
     ...values,
     "",
-  ].join("\\n");
+  ].join("\n");
 }
