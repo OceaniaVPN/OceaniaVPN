@@ -222,6 +222,9 @@ export async function runAutoDecodeOnce(cfg, chatId, subscriptionId, options = {
       sourceHost: source.hostname,
       parsedServers: newUris.length,
       totalServers: nextLinks.length,
+      serverExportBS: serverExport.BS,
+      serverExportCHS: serverExport.CHS,
+      serverExportPublished: serverExport.published,
     }));
 
     if (notify) {
