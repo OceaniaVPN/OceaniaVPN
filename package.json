@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "provision:d1": "node scripts/ensure-d1.mjs",
-    "deploy": "node scripts/deploy.mjs"
+    "deploy": "node scripts/deploy.mjs",
+    "test": "node --test"
   },
   "dependencies": {
     "js-yaml": "^4.1.0",
