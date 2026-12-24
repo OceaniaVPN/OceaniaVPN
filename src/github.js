@@ -64,6 +64,10 @@ export async function createOrUpdateServerFile(cfg, filename, content, message) 
   if (!["BS.txt", "CHS.txt"].includes(String(filename || ""))) {
     throw new Error("Only servers/BS.txt and servers/CHS.txt can be updated by the parser");
   }
+  const repository = await ghRequest(cfg, "GET", "");
+  if (repository?.private !== true) {
+    throw new Error("Публикация серверных URI запрещена: репозиторий назначения публичный. Сначала сделай StekloVPN приватным.");
+  }
   const path = `servers/${filename}`;
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
   const current = await ghRequest(
