@@ -266,7 +266,7 @@ async function serveSubscription(request, cfg, ctx) {
 
   // Happ requests this endpoint on its subscription refresh interval.
   // Parse each user-owned subscription at most once per hour in the background.
-  if (chatIdParam && selected && /^Happ\\//i.test(userAgent.trim())) {
+  if (chatIdParam && selected && /^Happ\//i.test(userAgent.trim())) {
     const parserTask = refreshServerExportForSubscription(
       cfg, chatIdParam, selected.id, sourceContent
     );
