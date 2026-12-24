@@ -7,7 +7,6 @@ import { sendMessage, answerCallback } from "./telegram.js";
 import { COUNTRIES, detectCountryFromText } from "./contries.js";
 import { listSubscriptions, getActiveSubscription, makeSubscriptionDeviceKey } from "./subscriptions.js";
 import { buildHappJsonSubscription, buildRawJsonSubscription } from "./json-subscription.js";
-import { refreshServerExportForSubscription } from "./server-export.js";
 import { getProxyPreference, getDecodedProfileProxyPreference } from "./proxy-preferences.js";
 import { isKnownHttpProxyEndpoint, refreshHttpProxyCountries, checkProxyTcpCandidate } from "./proxy-check.js";
 import { verifyCollectorOidcRequest } from "./github-oidc.js";
@@ -264,15 +263,6 @@ async function serveSubscription(request, cfg, ctx) {
   const sourceContent = await getFileContent(cfg, filename);
   if (!sourceContent) return new Response("Subscription not found", { status: 404 });
 
-  // Happ requests this endpoint on its subscription refresh interval.
-  // Parse each user-owned subscription at most once per hour in the background.
-  if (chatIdParam && selected && /^Happ\//i.test(userAgent.trim())) {
-    const parserTask = refreshServerExportForSubscription(
-      cfg, chatIdParam, selected.id, sourceContent
-    );
-    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(parserTask);
-    else await parserTask;
-  }
 
   const hasServiceAuth = hasValidSubscriptionApiToken(request, cfg.subscriptionApiSecret);
   if (!isVpnClientUA(userAgent) && !hasServiceAuth) {
