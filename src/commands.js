@@ -816,7 +816,7 @@ async function cmdAutoDecodeSettings(cfg, chatId) {
   const rows = [[{ text: "🔗 Указать / сменить ссылку", callback_data: "autodecode_set" }]];
   if (config?.sourceUrl) {
     rows.push([{ text: "▶️ Расшифровать и обновить сейчас", callback_data: "autodecode_run" }]);
-    rows.push([{ text: config.enabled ? "⏸ Отключить автообновление" : "✅ Включить каждые 5 часов", callback_data: config.enabled ? "autodecode_off" : "autodecode_on" }]);
+    rows.push([{ text: config.enabled ? "⏸ Отключить автообновление" : "✅ Включить каждый час", callback_data: config.enabled ? "autodecode_off" : "autodecode_on" }]);
   }
   rows.push([{ text: "📋 Мой профиль", callback_data: "my" }, { text: "🏠 Меню", callback_data: "menu" }]);
   const status = !config?.sourceUrl ? "не настроен" : config.enabled ? "включён" : "на паузе";
