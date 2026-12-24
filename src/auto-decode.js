@@ -227,12 +227,12 @@ export async function runAutoDecodeOnce(cfg, chatId, subscriptionId, options = {
     if (notify) {
       try {
         await sendMessage(cfg.telegramToken, chatId,
-          `✅ <b>Auto Decode обновил подписку</b>\n\n📡 Серверов источника: <code>${newUris.length}</code>\n📋 Всего в подписке: <code>${nextLinks.length}</code>\n⏰ Следующее обновление примерно через 1 час.`);
+          `✅ <b>Auto Decode обновил подписку</b>\n\n📡 Серверов источника: <code>${newUris.length}</code>\n📋 Всего в подписке: <code>${nextLinks.length}</code>\n🗂 BS: <code>${serverExport.BS}</code> · CHS: <code>${serverExport.CHS}</code>\\n⏰ Следующее обновление примерно через 1 час.`);
       } catch (notifyError) {
         console.warn("[AutoDecode] Update succeeded but Telegram notification failed:", notifyError?.message || notifyError);
       }
     }
-    return { ok: true, parsedCount: newUris.length, totalCount: nextLinks.length, nextRunAt: updated.nextRunAt };
+    return { ok: true, parsedCount: newUris.length, totalCount: nextLinks.length, nextRunAt: updated.nextRunAt, serverExport };
   } catch (error) {
     const message = String(error?.message || error || "Неизвестная ошибка").slice(0, 300);
     const failedAt = Date.now();
