@@ -293,8 +293,13 @@ async function serveSubscription(request, cfg, ctx) {
     headers["Profile-Title"] = /[^\x20-\x7e]/.test(title) ? base64HeaderText(title) : title;
   }
   const intervalMatch = sourceContent.match(/^#profile-update-interval:\s*(.+)$/im);
-  if (intervalMatch) headers["Profile-Update-Interval"] = intervalMatch[1].trim();
-  else if (selected) headers["Profile-Update-Interval"] = "1"; // New/default user subscriptions refresh hourly.
+  if (selected) {
+    // All user-owned Happ subscriptions refresh hourly, including older files
+    // whose stored metadata still requested a longer interval.
+    headers["Profile-Update-Interval"] = "1";
+  } else if (intervalMatch) {
+    headers["Profile-Update-Interval"] = intervalMatch[1].trim();
+  }
   const webpageMatch = sourceContent.match(/^#profile-web-page-url:\s*(.+)$/im);
   if (webpageMatch) headers["Profile-Web-Page-Url"] = webpageMatch[1].trim();
 
