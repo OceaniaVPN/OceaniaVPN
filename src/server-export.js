@@ -1,3 +1,6 @@
+import { parseJson, parseYaml, parseBase64, parseVlessList } from "./parsers.js";
+import { createOrUpdateServerFile } from "./github.js";
+
 export const SERVER_EXPORT_PREFIX = "server_export_v1_";
 
 function normalizeUri(value) {
@@ -90,4 +93,154 @@ export function formatServerGroup(group, uris) {
     ...values,
     "",
   ].join("\n");
+}
+
+
+// Parse one user subscription payload into a flat group of shareable URI lines.
+// A JSON document with several outbounds becomes several lines, not one JSON blob.
+function stripSubscriptionHeaders(value) {
+  const source = String(value || "").replace(/^\\uFEFF/, "");
+  const lines = source.split(/\\r?\\n/);
+  let first = 0;
+  while (first < lines.length) {
+    const line = lines[first].trim();
+    if (!line || line.startsWith("#")) first++;
+    else break;
+  }
+  return lines.slice(first).join("\\n").trim();
+}
+
+export function parseSubscriptionServerUris(content) {
+  const payload = stripSubscriptionHeaders(content);
+  if (!payload) return { ok: false, error: "Подписка пустая." };
+
+  let parsed = null;
+  if (/^[\\[{]/.test(payload)) {
+    parsed = parseJson(payload);
+  } else if (/^(?:proxies|proxy-groups|mixed-port|port|mode)\\s*:/im.test(payload)) {
+    parsed = parseYaml(payload);
+  } else if (/(?:vless|vmess|trojan|ss|hysteria2?|hy2|tuic|wireguard|wg):\\/\\//i.test(payload)) {
+    parsed = parseVlessList(payload);
+  } else {
+    parsed = parseBase64(payload);
+  }
+
+  let uris = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.uris) ? parsed.uris : []);
+  uris = [...new Set(uris
+    .map(value => typeof value === "string" ? value.trim() : String(value?.uri || "").trim())
+    .filter(value => /^(?:vless|vmess|trojan|ss|hysteria2?|hy2|tuic|wireguard|wg):\\/\\/\\S+$/i.test(value)))];
+
+  if (!uris.length) {
+    return {
+      ok: false,
+      error: parsed?.error || "В подписке не найдено поддерживаемых URI/JSON-серверов.",
+      uris: [],
+    };
+  }
+  return { ok: true, uris };
+}
+
+const SERVER_REFRESH_PREFIX = "server_parser_refresh_v1_";
+const SERVER_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
+const SERVER_REFRESH_RETRY_MS = 5 * 60 * 1000;
+
+function serverRefreshKey(chatId, subscriptionId) {
+  const safeChatId = String(chatId).replace(/[^0-9-]/g, "");
+  const safeSubscriptionId = String(subscriptionId).replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64);
+  return SERVER_REFRESH_PREFIX + safeChatId + "_" + safeSubscriptionId;
+}
+
+// Called in the background when Happ fetches a user's subscription.
+// Exports are aggregated per user/subscription in D1/KV; GitHub publication
+// remains disabled unless explicitly enabled and the destination repository is private.
+export async function refreshServerExportForSubscription(cfg, chatId, subscriptionId, content) {
+  if (!cfg.store?.get || !cfg.store?.put || !cfg.store?.list) {
+    return { ok: false, skipped: true, error: "Хранилище парсера недоступно." };
+  }
+
+  const key = serverRefreshKey(chatId, subscriptionId);
+  const now = Date.now();
+  const previous = await cfg.store.get(key, "json") || {};
+  if (Number(previous.lastSuccessAt || 0) > now - SERVER_REFRESH_INTERVAL_MS) {
+    return { ok: true, skipped: true, reason: "hourly-cache" };
+  }
+  if (Number(previous.lockUntil || 0) > now ||
+      Number(previous.lastAttemptAt || 0) > now - SERVER_REFRESH_RETRY_MS) {
+    return { ok: true, skipped: true, reason: "in-progress-or-retry-cooldown" };
+  }
+
+  const locked = { ...previous, lastAttemptAt: now, lockUntil: now + SERVER_REFRESH_RETRY_MS };
+  await cfg.store.put(key, JSON.stringify(locked));
+
+  try {
+    const parsed = parseSubscriptionServerUris(content);
+    if (!parsed.ok) throw new Error(parsed.error || "Парсер не нашёл серверы.");
+
+    const grouped = await saveAndAggregateServerExport(cfg, chatId, subscriptionId, parsed.uris);
+    let published = false;
+
+    if (cfg.publishServerUris) {
+      const bsSaved = await createOrUpdateServerFile(
+        cfg,
+        "BS.txt",
+        formatServerGroup("BS", grouped.BS),
+        "Hourly parser refresh: BS servers"
+      );
+      if (!(bsSaved.content || bsSaved.sha || bsSaved.commit)) {
+        throw new Error(bsSaved.message || "Не подтверждено сохранение servers/BS.txt.");
+      }
+
+      const chsSaved = await createOrUpdateServerFile(
+        cfg,
+        "CHS.txt",
+        formatServerGroup("CHS", grouped.CHS),
+        "Hourly parser refresh: CHS servers"
+      );
+      if (!(chsSaved.content || chsSaved.sha || chsSaved.commit)) {
+        throw new Error(chsSaved.message || "Не подтверждено сохранение servers/CHS.txt.");
+      }
+      published = true;
+    }
+
+    const completedAt = Date.now();
+    await cfg.store.put(key, JSON.stringify({
+      ...locked,
+      lockUntil: 0,
+      lastSuccessAt: completedAt,
+      lastError: null,
+      parsedCount: parsed.uris.length,
+      BS: grouped.BS.length,
+      CHS: grouped.CHS.length,
+      published,
+    }));
+
+    console.info("[ServerParser] Hourly refresh complete", JSON.stringify({
+      chatId: String(chatId),
+      subscriptionId: String(subscriptionId),
+      parsed: parsed.uris.length,
+      BS: grouped.BS.length,
+      CHS: grouped.CHS.length,
+      published,
+    }));
+    return {
+      ok: true,
+      parsedCount: parsed.uris.length,
+      BS: grouped.BS.length,
+      CHS: grouped.CHS.length,
+      published,
+    };
+  } catch (error) {
+    const message = String(error?.message || error || "Parser error").slice(0, 240);
+    await cfg.store.put(key, JSON.stringify({
+      ...locked,
+      lockUntil: 0,
+      lastError: message,
+    }));
+    console.warn("[ServerParser] Hourly refresh failed", JSON.stringify({
+      chatId: String(chatId),
+      subscriptionId: String(subscriptionId),
+      error: message,
+    }));
+    return { ok: false, error: message };
+  }
 }
