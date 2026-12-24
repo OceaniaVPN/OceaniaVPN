@@ -14,9 +14,6 @@ export function getConfig(env) {
     botRepoOwner,
     botRepoName,
     configsFolder: env.CONFIGS_FOLDER || "configs",
-    // Publishing full VPN URIs exposes their credentials in the public StekloVPN repository.
-    // Disabled by default; enable only after intentionally making those server credentials public.
-    publishServerUris: /^(?:1|true|yes)$/i.test(String(env.PUBLISH_SERVER_URIS || "").trim()),
     branch: env.BRANCH || "main",
     proxyListUrl: (env.PROXY_LIST_URL || `https://api.github.com/repos/${botRepoOwner}/${botRepoName}/contents/src/proxy-list.txt?ref=main`).trim(),
     db: d1,
