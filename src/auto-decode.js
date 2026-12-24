@@ -1,11 +1,12 @@
 import { decodeSubscription } from "./decoder.js";
 import { decryptCrypt5 } from "./crypt5.js";
-import { getFileContent, createOrUpdateFile } from "./github.js";
+import { getFileContent, createOrUpdateFile, createOrUpdateServerFile } from "./github.js";
+import { saveAndAggregateServerExport, formatServerGroup } from "./server-export.js";
 import { listSubscriptions } from "./subscriptions.js";
 import { sendMessage } from "./telegram.js";
 
 const PREFIX = "autodecode_";
-export const AUTO_DECODE_INTERVAL_MS = 5 * 60 * 60 * 1000;
+export const AUTO_DECODE_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_AUTO_SERVERS = 5000;
 
 function buildAndroidHappHeaders(cfg = {}) {
@@ -165,6 +166,44 @@ export async function runAutoDecodeOnce(cfg, chatId, subscriptionId, options = {
       throw new Error(saved.message || "GitHub не подтвердил сохранение подписки.");
     }
 
+    // Keep an aggregated server snapshot per user/subscription. JSON documents
+    // with several outbounds are already converted by parseJson() into multiple
+    // URIs, so this exports the entire node group rather than a single node.
+    let serverExport = { savedLocally: false, published: false, BS: 0, CHS: 0 };
+    try {
+      const grouped = await saveAndAggregateServerExport(cfg, chatId, subscription.id, newUris);
+      serverExport = {
+        savedLocally: true,
+        published: false,
+        BS: grouped.BS.length,
+        CHS: grouped.CHS.length,
+      };
+
+      // StekloVPN is a public repository. Do not publish credential-bearing URI
+      // strings unless the owner explicitly enables PUBLISH_SERVER_URIS.
+      if (cfg.publishServerUris) {
+        const bsSaved = await createOrUpdateServerFile(
+          cfg, "BS.txt", formatServerGroup("BS", grouped.BS),
+          `Refresh parsed BS servers from subscription ${subscription.id}`
+        );
+        if (!(bsSaved.content || bsSaved.sha || bsSaved.commit)) {
+          throw new Error(bsSaved.message || "GitHub did not confirm servers/BS.txt");
+        }
+
+        const chsSaved = await createOrUpdateServerFile(
+          cfg, "CHS.txt", formatServerGroup("CHS", grouped.CHS),
+          `Refresh parsed CHS servers from subscription ${subscription.id}`
+        );
+        if (!(chsSaved.content || chsSaved.sha || chsSaved.commit)) {
+          throw new Error(chsSaved.message || "GitHub did not confirm servers/CHS.txt");
+        }
+        serverExport.published = true;
+      }
+    } catch (exportError) {
+      console.warn("[AutoDecode] Server export failed; personal subscription remains updated:", exportError?.message || exportError);
+      serverExport.error = String(exportError?.message || exportError).slice(0, 180);
+    }
+
     const completedAt = Date.now();
     const updated = {
       ...locked,
@@ -230,7 +269,17 @@ export async function processAutoDecodeSubscriptions(cfg) {
     const page = await cfg.store.list({ prefix: PREFIX, limit: 500, cursor });
     for (const keyItem of page.keys || []) {
       const config = await cfg.store.get(keyItem.name, "json");
-      if (!config?.enabled || !config?.sourceUrl || Number(config.nextRunAt || 0) > now) continue;
+      if (!config?.enabled || !config?.sourceUrl) continue;
+
+      // Migrate old five-hour schedules to an hourly cadence without waiting
+      // for the previous five-hour nextRunAt timestamp.
+      const hourlyDueAt = Number(config.lastRunAt || 0) + AUTO_DECODE_INTERVAL_MS;
+      const normalizedDueAt = Number(config.nextRunAt || 0);
+      if (normalizedDueAt > hourlyDueAt || !normalizedDueAt) {
+        config.nextRunAt = hourlyDueAt || now;
+        await cfg.store.put(keyItem.name, JSON.stringify(config));
+      }
+      if (Number(config.nextRunAt || 0) > now) continue;
       if (Number(config.lockUntil || 0) > now) { skipped++; continue; }
 
       const result = await runAutoDecodeOnce(cfg, config.chatId, config.subscriptionId, {
