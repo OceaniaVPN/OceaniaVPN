@@ -99,15 +99,15 @@ export function formatServerGroup(group, uris) {
 // Parse one user subscription payload into a flat group of shareable URI lines.
 // A JSON document with several outbounds becomes several lines, not one JSON blob.
 function stripSubscriptionHeaders(value) {
-  const source = String(value || "").replace(/^\\uFEFF/, "");
-  const lines = source.split(/\\r?\\n/);
+  const source = String(value || "").replace(/^\uFEFF/, "");
+  const lines = source.split(/\r?\n/);
   let first = 0;
   while (first < lines.length) {
     const line = lines[first].trim();
     if (!line || line.startsWith("#")) first++;
     else break;
   }
-  return lines.slice(first).join("\\n").trim();
+  return lines.slice(first).join("\n").trim();
 }
 
 export function parseSubscriptionServerUris(content) {
@@ -115,11 +115,11 @@ export function parseSubscriptionServerUris(content) {
   if (!payload) return { ok: false, error: "Подписка пустая." };
 
   let parsed = null;
-  if (/^[\\[{]/.test(payload)) {
+  if (/^[\[{]/.test(payload)) {
     parsed = parseJson(payload);
-  } else if (/^(?:proxies|proxy-groups|mixed-port|port|mode)\\s*:/im.test(payload)) {
+  } else if (/^(?:proxies|proxy-groups|mixed-port|port|mode)\s*:/im.test(payload)) {
     parsed = parseYaml(payload);
-  } else if (/(?:vless|vmess|trojan|ss|hysteria2?|hy2|tuic|wireguard|wg):\\/\\//i.test(payload)) {
+  } else if (/(?:vless|vmess|trojan|ss|hysteria2?|hy2|tuic|wireguard|wg):\/\//i.test(payload)) {
     parsed = parseVlessList(payload);
   } else {
     parsed = parseBase64(payload);
@@ -128,7 +128,7 @@ export function parseSubscriptionServerUris(content) {
   let uris = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.uris) ? parsed.uris : []);
   uris = [...new Set(uris
     .map(value => typeof value === "string" ? value.trim() : String(value?.uri || "").trim())
-    .filter(value => /^(?:vless|vmess|trojan|ss|hysteria2?|hy2|tuic|wireguard|wg):\\/\\/\\S+$/i.test(value)))];
+    .filter(value => /^(?:vless|vmess|trojan|ss|hysteria2?|hy2|tuic|wireguard|wg):\/\/\S+$/i.test(value)))];
 
   if (!uris.length) {
     return {
