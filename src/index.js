@@ -877,7 +877,7 @@ export default {
     }
 
     // Personal Auto Decode sources are checked on every cron tick; each source
-    // runs only when its own five-hour nextRunAt timestamp is due.
+    // runs only when its own hourly nextRunAt timestamp is due.
     try {
       const autoDecodeResult = await processAutoDecodeSubscriptions(cfg);
       if (autoDecodeResult.processed || autoDecodeResult.failed || autoDecodeResult.skipped) {
