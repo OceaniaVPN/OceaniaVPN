@@ -87,7 +87,7 @@ test("subscription JSON with several Xray outbounds parses into a multiline URI 
     ]
   });
 
-  const parsed = parseSubscriptionServerUris("#profile-title: test\\n" + json);
+  const parsed = parseSubscriptionServerUris("#profile-title: test\n" + json);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.uris.length, 2);
   assert.ok(parsed.uris[0].includes("://"));
