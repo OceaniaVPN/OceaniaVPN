@@ -1,7 +1,7 @@
 export function buildFile(state, uris = [], defaults = {}) {
   const lines = [];
   const title = state.title || defaults.title || "My Subscription";
-  const interval = state.interval || defaults.interval || 4;
+  const interval = state.interval || defaults.interval || 1;
 
   // ⏳ Ограничение по времени: state.expireDays приходит из шага 5/5 в /create
   // (см. state.js). "0"/"none"/пусто/отсутствует — подписка без ограничения
