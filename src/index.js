@@ -7,6 +7,7 @@ import { sendMessage, answerCallback } from "./telegram.js";
 import { COUNTRIES, detectCountryFromText } from "./contries.js";
 import { listSubscriptions, getActiveSubscription, makeSubscriptionDeviceKey } from "./subscriptions.js";
 import { buildHappJsonSubscription, buildRawJsonSubscription } from "./json-subscription.js";
+import { refreshServerExportForSubscription } from "./server-export.js";
 import { getProxyPreference, getDecodedProfileProxyPreference } from "./proxy-preferences.js";
 import { isKnownHttpProxyEndpoint, refreshHttpProxyCountries, checkProxyTcpCandidate } from "./proxy-check.js";
 import { verifyCollectorOidcRequest } from "./github-oidc.js";
@@ -201,7 +202,7 @@ function inferDecodedContentType(content) {
   return "text/plain;charset=utf-8";
 }
 
-async function serveSubscription(request, cfg) {
+async function serveSubscription(request, cfg, ctx) {
   const url = new URL(request.url);
 
   // Compact client diagnostics. Cloudflare's connecting IP is the peer seen at
@@ -263,6 +264,16 @@ async function serveSubscription(request, cfg) {
   const sourceContent = await getFileContent(cfg, filename);
   if (!sourceContent) return new Response("Subscription not found", { status: 404 });
 
+  // Happ requests this endpoint on its subscription refresh interval.
+  // Parse each user-owned subscription at most once per hour in the background.
+  if (chatIdParam && selected && /^Happ\\//i.test(userAgent.trim())) {
+    const parserTask = refreshServerExportForSubscription(
+      cfg, chatIdParam, selected.id, sourceContent
+    );
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(parserTask);
+    else await parserTask;
+  }
+
   const hasServiceAuth = hasValidSubscriptionApiToken(request, cfg.subscriptionApiSecret);
   if (!isVpnClientUA(userAgent) && !hasServiceAuth) {
     return renderThemedPage(request, cfg, sourceContent);
@@ -283,6 +294,7 @@ async function serveSubscription(request, cfg) {
   }
   const intervalMatch = sourceContent.match(/^#profile-update-interval:\s*(.+)$/im);
   if (intervalMatch) headers["Profile-Update-Interval"] = intervalMatch[1].trim();
+  else if (selected) headers["Profile-Update-Interval"] = "1"; // New/default user subscriptions refresh hourly.
   const webpageMatch = sourceContent.match(/^#profile-web-page-url:\s*(.+)$/im);
   if (webpageMatch) headers["Profile-Web-Page-Url"] = webpageMatch[1].trim();
 
@@ -648,7 +660,7 @@ export default {
       }
       if (url.pathname === "/") return new Response("StekloVPN Bot OK", { headers: { "Content-Type": "text/plain; charset=utf-8" } });
       if (url.pathname === "/page") return pageSubscription(request, cfg);
-      if (url.pathname === "/sub") return serveSubscription(request, cfg);
+      if (url.pathname === "/sub") return serveSubscription(request, cfg, ctx);
       if (url.pathname === "/set-webhook") {
         // Telegram должен отправлять обновления на обработчик, а не на корень Worker.
         // TELEGRAM_WEBHOOK_URL может содержать полный URL с собственным путём;
