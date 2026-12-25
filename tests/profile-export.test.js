@@ -80,3 +80,10 @@ test("URI protocols not supported by Happ JSON remain available in generic JSON 
   assert.equal(parsed.ok, true);
   assert.equal(parsed.uris[0], uri);
 });
+
+test("arrays of Hiddify JSON documents expose their nested URI entries", () => {
+  const input = [{ configs: [{ url: VLESS }] }];
+  const result = buildProfileExport(JSON.stringify(input));
+  assert.equal(result.uri, VLESS);
+  assert.deepEqual(JSON.parse(result.json), input);
+});
