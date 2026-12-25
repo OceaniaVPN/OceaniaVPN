@@ -122,9 +122,9 @@ export function buildProfileExport(content) {
     }
   }
 
-  const plainUris = lines
+  const plainUris = unique(lines
     .map(line => line.trim())
-    .filter(line => isSupportedUri(line) && !line.startsWith("#"));
+    .filter(line => isSupportedUri(line) && !line.startsWith("#")));
 
   const jsonDerivedUris = [];
   for (const document of rawDocuments) {
@@ -136,15 +136,24 @@ export function buildProfileExport(content) {
 
   const uris = unique([...plainUris, ...jsonDerivedUris]);
   const generated = plainUris.length
-    ? buildHappJsonSubscription(unique(plainUris).join("\n"))
+    ? buildHappJsonSubscription(plainUris.join("\n"))
     : { configs: [], unsupported: [], errors: [] };
+  const needsUriWrapper = plainUris.length > 0 && generated.configs.length !== plainUris.length;
 
   let jsonValue = null;
-  if (rawDocuments.length && !generated.configs.length) {
-    jsonValue = rawDocuments.length === 1 ? rawDocuments[0] : rawDocuments;
+  if (rawDocuments.length && plainUris.length && needsUriWrapper) {
+    // Preserve the original JSON and put every URI in a parser-supported JSON wrapper.
+    jsonValue = {
+      source: rawDocuments.length === 1 ? rawDocuments[0] : rawDocuments,
+      configs: plainUris.map(url => ({ url })),
+    };
   } else if (rawDocuments.length && generated.configs.length) {
     const preserved = rawDocuments.flatMap(document => Array.isArray(document) ? document : [document]);
     jsonValue = [...preserved, ...generated.configs];
+  } else if (rawDocuments.length) {
+    jsonValue = rawDocuments.length === 1 ? rawDocuments[0] : rawDocuments;
+  } else if (needsUriWrapper) {
+    jsonValue = { configs: plainUris.map(url => ({ url })) };
   } else if (generated.configs.length) {
     jsonValue = generated.configs;
   }
@@ -154,13 +163,14 @@ export function buildProfileExport(content) {
     (count, document) => count + (Array.isArray(document) ? document.length : 1),
     0
   );
+  const generatedJsonCount = generated.configs.length || (needsUriWrapper ? plainUris.length : 0);
 
   return {
     json,
     uri: uris.join("\n"),
-    jsonCount: rawJsonCount + generated.configs.length,
+    jsonCount: rawJsonCount + generatedJsonCount,
     rawJsonCount,
-    generatedJsonCount: generated.configs.length,
+    generatedJsonCount,
     uriCount: uris.length,
     unsupported: generated.unsupported || [],
     errors: generated.errors || [],
