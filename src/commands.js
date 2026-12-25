@@ -983,23 +983,19 @@ async function sendProfileExport(cfg, chatId, content, format, options = {}) {
   }
 
   const details = format === "json"
-    ? \`JSON-конфигов: <code>\${exported.jsonCount}</code>\`
-    : \`URI-серверов: <code>\${exported.uriCount}</code>\`;
-  const otherHint = format === "json"
-    ? "При необходимости выбери экспорт URI."
-    : "При необходимости выбери экспорт JSON.";
-
+    ? `JSON-конфигов: <code>${exported.jsonCount}</code>`
+    : `URI-серверов: <code>${exported.uriCount}</code>`;
   if (payload.length <= 256) {
     return sendMessage(
       cfg.telegramToken,
       chatId,
-      \`✅ <b>Экспорт \${formatLabel} готов</b>\\n\${details}\\n\\n<code>\${escapeHtml(payload)}</code>\`,
+      `✅ <b>Экспорт ${formatLabel} готов</b>\n${details}\n\n<code>${escapeHtml(payload)}</code>`,
       profileExportKeyboard(format, options, true, payload)
     );
   }
 
   const filename = format === "json" ? "profile.json" : "profile-uri.txt";
-  const caption = \`📦 Экспорт \${formatLabel} · \${format === "json" ? exported.jsonCount + " конфигов" : exported.uriCount + " URI"}\`;
+  const caption = `📦 Экспорт ${formatLabel} · ${format === "json" ? exported.jsonCount + " конфигов" : exported.uriCount + " URI"}`;
   await sendDocument(
     cfg.telegramToken,
     chatId,
@@ -1053,10 +1049,10 @@ async function sendDecodedProfileExport(cfg, chatId, format) {
 
 export async function cmdExport(cfg, chatId) {
   const content = await getFileContent(cfg, await getActiveFilename(cfg, chatId));
-  if (!content) return sendMessage(cfg.telegramToken, chatId, \`📭 <b>Нет подписки</b>\`);
+  if (!content) return sendMessage(cfg.telegramToken, chatId, `📭 <b>Нет подписки</b>`);
   const { subUrl, pageUrl } = await userUrls(cfg, chatId);
   await sendMessage(cfg.telegramToken, chatId,
-    \`📤 <b>ЭКСПОРТ</b>\\n\\n🔗 Подписка:\\n<code>\${escapeHtml(subUrl)}</code>\\n\\n🎨 Страница:\\n<code>\${escapeHtml(pageUrl)}</code>\\n\\nВыбери формат содержимого: JSON сохраняет структуру конфига, URI выдаёт распознанные серверные ссылки.\`,
+    `📤 <b>ЭКСПОРТ</b>\n\n🔗 Подписка:\n<code>${escapeHtml(subUrl)}</code>\n\n🎨 Страница:\n<code>${escapeHtml(pageUrl)}</code>\n\nВыбери формат содержимого: JSON сохраняет структуру конфига, URI выдаёт распознанные серверные ссылки.`,
     { inline_keyboard: [
       [{ text: "📄 JSON", callback_data: "export_json" }, { text: "🔗 URI", callback_data: "export_uri" }],
       [{ text: "📋 Подписка", url: subUrl }, { text: "🎨 Страница", url: pageUrl }],
