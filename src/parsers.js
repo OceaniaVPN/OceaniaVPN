@@ -380,6 +380,14 @@ export function parseJson(content) {
       }
     };
 
+    // Clash/Mihomo JSON commonly stores nodes in a top-level proxies array.
+    if (Array.isArray(data?.proxies)) {
+      for (const proxy of data.proxies) {
+        const uri = proxyToUri(proxy);
+        if (uri) uris.push(uri);
+      }
+    }
+
     // 1. { outbounds: [...] } — одиночный Xray / Sing-box конфиг.
     if (Array.isArray(data?.outbounds)) collectOutbounds(data.outbounds);
 
