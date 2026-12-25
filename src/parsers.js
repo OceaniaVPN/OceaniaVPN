@@ -416,6 +416,13 @@ export function parseJson(content) {
             const uri = proxyToUri(proxy);
             if (uri) uris.push(uri);
           }
+        } else if (Array.isArray(item?.configs)) {
+          for (const config of item.configs) {
+            if (typeof config === "string" && config.includes("://")) uris.push(config.trim());
+            else if (typeof config?.url === "string" && config.url.includes("://")) uris.push(config.url.trim());
+            else if (typeof config?.config === "string" && config.config.includes("://")) uris.push(config.config.trim());
+            else if (Array.isArray(config?.outbounds)) collectOutbounds(config.outbounds);
+          }
         }
       }
     }
