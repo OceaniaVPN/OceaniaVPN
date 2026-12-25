@@ -2267,7 +2267,7 @@ export async function handleMessage(cfg, msg) {
     return handleStepAnswer(cfg, chatId, trimmed, state);
   }
 
-  if (/^[\\s\\uFEFF]*[\\[{]/.test(trimmed)) {
+  if (/^[\\[{]/.test(trimmed)) {
     return cmdAdd(cfg, chatId, trimmed);
   }
 }
