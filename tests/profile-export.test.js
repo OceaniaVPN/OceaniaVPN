@@ -58,3 +58,16 @@ test("JSON without VPN server entries remains exportable as JSON but has no URI"
   assert.equal(result.uri, "");
   assert.equal(result.uriCount, 0);
 });
+
+test("Clash-style JSON proxies arrays also export as URI", () => {
+  const input = {
+    proxies: [
+      { type: "vless", name: "Edge", server: "edge.example", port: 443, uuid: "00000000-0000-4000-8000-000000000001" },
+      { type: "ss", name: "Backup", server: "backup.example", port: 8388, cipher: "aes-128-gcm", password: "example-secret" }
+    ]
+  };
+  const result = buildProfileExport(JSON.stringify(input));
+  assert.equal(result.uriCount, 2);
+  assert.match(result.uri, /vless:\/\//);
+  assert.match(result.uri, /ss:\/\//);
+});
