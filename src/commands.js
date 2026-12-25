@@ -1,7 +1,9 @@
-import { sendMessage, editMessage, answerCallback } from "./telegram.js";
+import { sendMessage, editMessage, answerCallback, sendDocument, getTelegramFile } from "./telegram.js";
 import { createOrUpdateFile, deleteFile, getFileContent, listAllUsers } from "./github.js";
 import { getState, setState, clearState, STEPS, STEP_MSG } from "./state.js";
 import { decodeSubscription, checkServersAlive } from "./decoder.js";
+import { parseJson } from "./parsers.js";
+import { buildProfileExport } from "./profile-export.js";
 import { probeHttpProxyTarget } from "./subscription-http.js";
 import { decryptCrypt5 } from "./crypt5.js";
 import { pingServers, cmdDev, cmdDevPing, cmdDevDiag, cmdDevMetrics } from "./devtools.js";
@@ -628,6 +630,7 @@ async function runDecodeWithProfile(cfg, chatId, url, selection) {
       ...(rawJsonConfigCount
         ? [[{ text: "➕ Добавить исходный JSON в мою подписку", callback_data: "add_parsed_to_sub" }]]
         : (parsedUris.length ? [[{ text: "➕ Добавить распознанные серверы в подписку", callback_data: "add_parsed_to_sub" }]] : [])),
+      [{ text: "📄 Скачать JSON", callback_data: "decoded_export_json" }, { text: "🔗 Скачать URI", callback_data: "decoded_export_uri" }],
       [{ text: "🔗 Итоговый профиль · " + platformLabel, url: profileUrl }],
       [{ text: "🔄 Декодировать другую ссылку", callback_data: "decode" }],
       [{ text: "🏠 Главное меню", callback_data: "menu" }],
@@ -861,7 +864,11 @@ async function cmdSubscriptionFormatMenu(cfg, chatId, subscriptionId) {
   const isJson = item.format === "json";
   await sendMessage(cfg.telegramToken, chatId,
     `🧾 <b>ФОРМАТ ПОДПИСКИ</b>\n\nПодписка: <b>${escapeHtml(item.title || "Моя подписка")}</b>\nТекущий формат: <b>${isJson ? "Happ JSON" : "VLESS/URI список"}</b>\n\nВыбери один формат. Ответ никогда не будет содержать вперемешку JSON и ссылки.\n\n<i>В JSON-режиме преобразуются VLESS, VMess, Trojan и Shadowsocks. Протоколы, несовместимые с Xray JSON, не могут быть добавлены в этот формат.</i>`,
-    { inline_keyboard: [[{ text: `${!isJson ? "✅ " : ""}VLESS / URI`, callback_data: `sub_fmt_${item.id}_links` }, { text: `${isJson ? "✅ " : ""}Happ JSON`, callback_data: `sub_fmt_${item.id}_json` }], [{ text: "↩️ Моя подписка", callback_data: "my" }]] });
+    { inline_keyboard: [
+      [{ text: `${!isJson ? "✅ " : ""}VLESS / URI`, callback_data: `sub_fmt_${item.id}_links` }, { text: `${isJson ? "✅ " : ""}Happ JSON`, callback_data: `sub_fmt_${item.id}_json` }],
+      [{ text: "📄 Экспорт JSON", callback_data: `sub_export_${item.id}_json` }, { text: "🔗 Экспорт URI", callback_data: `sub_export_${item.id}_uri` }],
+      [{ text: "↩️ Моя подписка", callback_data: "my" }]
+    ] });
 }
 
 async function cmdSetSubscriptionFormat(cfg, chatId, subscriptionId, format) {
@@ -937,11 +944,125 @@ export async function cmdList(cfg, chatId, page = 0) {
   await sendMessage(cfg.telegramToken, chatId, text, { inline_keyboard: kb });
 }
 
+function profileExportKeyboard(format, options = {}, includeCopyText = false, payload = "") {
+  const rows = [];
+  if (includeCopyText && payload.length > 0 && payload.length <= 256) {
+    rows.push([{
+      text: format === "json" ? "📋 Копировать JSON" : "📋 Копировать URI",
+      copy_text: { text: payload },
+    }]);
+  }
+  if (options.otherCallback) {
+    rows.push([{
+      text: format === "json" ? "🔗 Получить URI" : "📄 Получить JSON",
+      callback_data: options.otherCallback,
+    }]);
+  }
+  if (options.backCallback) {
+    rows.push([{ text: options.backText || "↩️ Назад", callback_data: options.backCallback }]);
+  }
+  rows.push([{ text: "🏠 Главное меню", callback_data: "menu" }]);
+  return { inline_keyboard: rows };
+}
+
+async function sendProfileExport(cfg, chatId, content, format, options = {}) {
+  const exported = buildProfileExport(content);
+  const payload = format === "json" ? exported.json : exported.uri;
+  const formatLabel = format === "json" ? "JSON" : "URI";
+
+  if (!payload) {
+    const message = format === "uri"
+      ? "⚠️ JSON сохранён, но в нём не удалось распознать поддерживаемые VPN-серверы для преобразования в URI."
+      : "⚠️ В подписке пока нет JSON-конфигов или URI-серверов, из которых можно собрать JSON.";
+    return sendMessage(
+      cfg.telegramToken,
+      chatId,
+      message,
+      profileExportKeyboard(format, options)
+    );
+  }
+
+  const details = format === "json"
+    ? \`JSON-конфигов: <code>\${exported.jsonCount}</code>\`
+    : \`URI-серверов: <code>\${exported.uriCount}</code>\`;
+  const otherHint = format === "json"
+    ? "При необходимости выбери экспорт URI."
+    : "При необходимости выбери экспорт JSON.";
+
+  if (payload.length <= 256) {
+    return sendMessage(
+      cfg.telegramToken,
+      chatId,
+      \`✅ <b>Экспорт \${formatLabel} готов</b>\\n\${details}\\n\\n<code>\${escapeHtml(payload)}</code>\`,
+      profileExportKeyboard(format, options, true, payload)
+    );
+  }
+
+  const filename = format === "json" ? "profile.json" : "profile-uri.txt";
+  const caption = \`📦 Экспорт \${formatLabel} · \${format === "json" ? exported.jsonCount + " конфигов" : exported.uriCount + " URI"}\`;
+  await sendDocument(
+    cfg.telegramToken,
+    chatId,
+    payload,
+    filename,
+    caption,
+    format === "json" ? "application/json;charset=utf-8" : "text/plain;charset=utf-8",
+    profileExportKeyboard(format, options)
+  );
+  return true;
+}
+
+async function sendSubscriptionExport(cfg, chatId, subscriptionId, format, options = {}) {
+  const item = (await listSubscriptions(cfg, chatId))
+    .find(entry => String(entry.id) === String(subscriptionId));
+  if (!item) {
+    return sendMessage(cfg.telegramToken, chatId, "❌ Подписка не найдена или уже удалена.");
+  }
+  const content = await getFileContent(cfg, item.filename);
+  if (!content) return sendMessage(cfg.telegramToken, chatId, "📭 В подписке пока нет содержимого.");
+  return sendProfileExport(cfg, chatId, content, format, options);
+}
+
+async function sendActiveSubscriptionExport(cfg, chatId, format) {
+  const active = await getActiveSubscription(cfg, chatId);
+  if (!active) {
+    return sendMessage(cfg.telegramToken, chatId, "📭 <b>Нет активной подписки.</b>", {
+      inline_keyboard: [[{ text: "🚀 Создать подписку", callback_data: "create" }]],
+    });
+  }
+  return sendSubscriptionExport(cfg, chatId, active.id, format, {
+    otherCallback: format === "json" ? "export_uri" : "export_json",
+    backCallback: "my",
+    backText: "📋 Мой профиль",
+  });
+}
+
+async function sendDecodedProfileExport(cfg, chatId, format) {
+  const filename = await getLastDecodedProfile(cfg, chatId);
+  if (!filename) {
+    return sendMessage(cfg.telegramToken, chatId, "⚠️ Сначала выполни /decode — последний результат уже не найден.");
+  }
+  const content = await getFileContent(cfg, filename);
+  if (!content) return sendMessage(cfg.telegramToken, chatId, "⚠️ Сохранённый результат декодирования не найден.");
+  return sendProfileExport(cfg, chatId, content, format, {
+    otherCallback: format === "json" ? "decoded_export_uri" : "decoded_export_json",
+    backCallback: "decode",
+    backText: "🔍 Декодер",
+  });
+}
+
 export async function cmdExport(cfg, chatId) {
   const content = await getFileContent(cfg, await getActiveFilename(cfg, chatId));
-  if (!content) return sendMessage(cfg.telegramToken, chatId, `📭 <b>Нет подписки</b>`);
+  if (!content) return sendMessage(cfg.telegramToken, chatId, \`📭 <b>Нет подписки</b>\`);
   const { subUrl, pageUrl } = await userUrls(cfg, chatId);
-  await sendMessage(cfg.telegramToken, chatId, `📤 <b>ЭКСПОРТ</b>\n\n🔗 Подписка:\n<code>${escapeHtml(subUrl)}</code>\n\n🎨 Страница:\n<code>${escapeHtml(pageUrl)}</code>`, { inline_keyboard: [[{ text: "📋 Подписка", url: subUrl }, { text: "🎨 Страница", url: pageUrl }], [{ text: "📤 Поделиться", callback_data: "share" }], [{ text: "🏠 Меню", callback_data: "menu" }]] });
+  await sendMessage(cfg.telegramToken, chatId,
+    \`📤 <b>ЭКСПОРТ</b>\\n\\n🔗 Подписка:\\n<code>\${escapeHtml(subUrl)}</code>\\n\\n🎨 Страница:\\n<code>\${escapeHtml(pageUrl)}</code>\\n\\nВыбери формат содержимого: JSON сохраняет структуру конфига, URI выдаёт распознанные серверные ссылки.\`,
+    { inline_keyboard: [
+      [{ text: "📄 JSON", callback_data: "export_json" }, { text: "🔗 URI", callback_data: "export_uri" }],
+      [{ text: "📋 Подписка", url: subUrl }, { text: "🎨 Страница", url: pageUrl }],
+      [{ text: "📤 Поделиться", callback_data: "share" }],
+      [{ text: "🏠 Меню", callback_data: "menu" }],
+    ] });
 }
 
 function parseAddJsonPayload(value) {
@@ -1140,8 +1261,39 @@ export async function cmdAdd(cfg, chatId, value) {
   const jsonPayload = parseAddJsonPayload(text);
   if (jsonPayload) {
     if (!jsonPayload.configs.length) {
+      const parsedJson = parseJson(text);
+      const parsedUris = parsedJson.ok && Array.isArray(parsedJson.uris)
+        ? [...new Set(parsedJson.uris.map(uri => String(uri || "").trim()).filter(isSupportedServerUri))]
+        : [];
+      if (!parsedUris.length) {
+        return sendMessage(cfg.telegramToken, chatId,
+          "❌ <b>JSON не добавлен.</b>\n\n" +
+          escapeHtml(parsedJson.error || jsonPayload.error || "В JSON не найдено поддерживаемых VPN-серверов."));
+      }
+
+      const active = await getActiveSubscription(cfg, chatId);
+      if (!active) {
+        return sendMessage(cfg.telegramToken, chatId,
+          "📭 <b>Сначала создай подписку.</b>",
+          { inline_keyboard: [[{ text: "🚀 Создать подписку", callback_data: "create" }], [{ text: "🏠 Меню", callback_data: "menu" }]] });
+      }
+      const current = await getFileContent(cfg, active.filename);
+      const split = current ? splitSubscriptionFile(current) : { headers: [], links: [] };
+      const existing = new Set(split.links.map(uri => uri.trim()));
+      const additions = parsedUris.filter(uri => !existing.has(uri));
+      if (!additions.length) {
+        return sendMessage(cfg.telegramToken, chatId,
+          "ℹ️ JSON разобран, но все распознанные URI уже есть в подписке.\n\nСерверов найдено: <code>" + parsedUris.length + "</code>.");
+      }
+      const saved = await createOrUpdateFile(cfg, active.filename,
+        [...split.headers, ...split.links, ...additions].join("\n"),
+        "Add " + additions.length + " URI entries from JSON for " + chatId);
+      if (!(saved.content || saved.sha || saved.commit)) {
+        return sendMessage(cfg.telegramToken, chatId, "❌ Не удалось сохранить URI-серверы из JSON.");
+      }
       return sendMessage(cfg.telegramToken, chatId,
-        "❌ <b>JSON не добавлен.</b>\n\n" + escapeHtml(jsonPayload.error || "Не найдено ни одного полного JSON-конфига."));
+        "✅ <b>JSON разобран и добавлен.</b>\n\n🔎 Распознано: <code>" + parsedUris.length + "</code>\n➕ Добавлено: <code>" + additions.length + "</code> URI-серверов.",
+        { inline_keyboard: [[{ text: "📋 Мой профиль", callback_data: "my" }], [{ text: "📤 Экспорт JSON / URI", callback_data: "export" }], [{ text: "🏠 Меню", callback_data: "menu" }]] });
     }
 
     const active = await getActiveSubscription(cfg, chatId);
@@ -1955,6 +2107,21 @@ export async function handleCallback(cfg, cb, options = {}) {
   else if (data === "replacesrv_prompt") await sendMessage(cfg.telegramToken, chatId, `🔁 <b>Замена</b>\n\n<code>/replace N vless://...</code>`);
   else if (data === "add_prompt") await sendMessage(cfg.telegramToken, chatId, `➕ <b>Добавить сервер</b>\n\nОтправь VLESS/VMess/Trojan/SS или URL подписки.`, { inline_keyboard: [[{ text: "📋 Профиль", callback_data: "my" }], [{ text: "🏠 Меню", callback_data: "menu" }]] });
   else if (data === "export") await cmdExport(cfg, chatId);
+  else if (data === "export_json") await sendActiveSubscriptionExport(cfg, chatId, "json");
+  else if (data === "export_uri") await sendActiveSubscriptionExport(cfg, chatId, "uri");
+  else if (data === "decoded_export_json") await sendDecodedProfileExport(cfg, chatId, "json");
+  else if (data === "decoded_export_uri") await sendDecodedProfileExport(cfg, chatId, "uri");
+  else if (data.startsWith("sub_export_")) {
+    const match = data.match(/^sub_export_(.+)_(json|uri)$/);
+    if (match) {
+      const [, subscriptionId, format] = match;
+      await sendSubscriptionExport(cfg, chatId, subscriptionId, format, {
+        otherCallback: `sub_export_${subscriptionId}_${format === "json" ? "uri" : "json"}`,
+        backCallback: `sub_format_menu_${subscriptionId}`,
+        backText: "⚙️ Настройки подписки",
+      });
+    }
+  }
   else if (data === "theme_pick") {
     const { pageUrl } = await userUrls(cfg, chatId);
     const themeUrl = (themeId = null) => { try { const u = new URL(pageUrl); if (themeId) u.searchParams.set("theme", themeId); return u.toString(); } catch { return pageUrl; } };
@@ -1982,10 +2149,30 @@ export async function handleMessage(cfg, msg) {
   }
 
   if (msg.document) {
+    const document = msg.document;
+    const filename = String(document.file_name || "");
+    const mimeType = String(document.mime_type || "").toLowerCase();
+    const isJsonDocument = /\.json$/i.test(filename) || mimeType === "application/json" || mimeType.endsWith("+json");
+    if (isJsonDocument) {
+      const maxJsonFileSize = 2 * 1024 * 1024;
+      if (Number(document.file_size || 0) > maxJsonFileSize) {
+        return sendMessage(cfg.telegramToken, chatId, "⚠️ JSON-файл слишком большой. Максимальный размер для импорта — 2 МБ.");
+      }
+      try {
+        const documentText = await getTelegramFile(cfg.telegramToken, document.file_id);
+        if (!documentText || documentText.length > maxJsonFileSize) {
+          return sendMessage(cfg.telegramToken, chatId, "❌ Не удалось прочитать JSON-файл или его размер превышает 2 МБ.");
+        }
+        return cmdAdd(cfg, chatId, documentText);
+      } catch (error) {
+        return sendMessage(cfg.telegramToken, chatId,
+          `❌ <b>Не удалось прочитать JSON-файл.</b>\n\n<code>${escapeHtml(error?.message || String(error))}</code>`);
+      }
+    }
     return sendMessage(
       cfg.telegramToken,
       chatId,
-      `⛔️ <b>Для прокси теперь отправляется именно ссылка Telegram-прокси.</b>\n\nОткрой раздел «🌐 Прокси-подписка» и просто пришли ссылку.`
+      `⛔️ <b>Для импорта отправь файл с расширением .json.</b>\n\nДля прокси по-прежнему нужна ссылка Telegram-прокси.`
     );
   }
 
@@ -2082,5 +2269,9 @@ export async function handleMessage(cfg, msg) {
 
   if (state?.step) {
     return handleStepAnswer(cfg, chatId, trimmed, state);
+  }
+
+  if (/^[\\s\\uFEFF]*[\\[{]/.test(trimmed)) {
+    return cmdAdd(cfg, chatId, trimmed);
   }
 }
