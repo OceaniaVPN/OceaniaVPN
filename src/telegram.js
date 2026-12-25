@@ -61,13 +61,33 @@ export async function editMessage(token, chatId, messageId, text, replyMarkup = 
   });
 }
 
-export async function sendDocument(token, chatId, content, filename, caption = "") {
+export async function sendDocument(
+  token,
+  chatId,
+  content,
+  filename,
+  caption = "",
+  contentType = "text/plain;charset=utf-8",
+  replyMarkup = null
+) {
   const url = `https://api.telegram.org/bot${token}/sendDocument`;
   const form = new FormData();
   form.append("chat_id", chatId);
-  form.append("document", new Blob([content], { type: "text/plain;charset=utf-8" }), filename);
+  form.append("document", new Blob([content], { type: contentType }), filename);
   if (caption) form.append("caption", caption);
-  return fetch(url, { method: "POST", body: form }).then((r) => r.json());
+  if (replyMarkup) form.append("reply_markup", JSON.stringify(withNavigation(replyMarkup)));
+
+  const response = await fetch(url, { method: "POST", body: form });
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(`Telegram sendDocument: HTTP ${response.status}, invalid JSON response`);
+  }
+  if (!response.ok || data?.ok !== true) {
+    throw new Error(`Telegram sendDocument failed: ${data?.description || `HTTP ${response.status}`}`);
+  }
+  return data;
 }
 
 export async function getTelegramFile(token, fileId) {
