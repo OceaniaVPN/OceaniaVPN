@@ -71,3 +71,12 @@ test("Clash-style JSON proxies arrays also export as URI", () => {
   assert.match(result.uri, /vless:\/\//);
   assert.match(result.uri, /ss:\/\//);
 });
+
+test("URI protocols not supported by Happ JSON remain available in generic JSON form", () => {
+  const uri = "hysteria2://password@edge.example:443?sni=edge.example#Edge";
+  const result = buildProfileExport(uri);
+  assert.equal(result.uri, uri);
+  const parsed = parseJson(result.json);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.uris[0], uri);
+});
