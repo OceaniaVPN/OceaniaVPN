@@ -139,13 +139,14 @@ export function buildProfileExport(content) {
     ? buildHappJsonSubscription(plainUris.join("\n"))
     : { configs: [], unsupported: [], errors: [] };
   const needsUriWrapper = plainUris.length > 0 && generated.configs.length !== plainUris.length;
+  const wrapperUris = unique([...plainUris, ...jsonDerivedUris]);
 
   let jsonValue = null;
   if (rawDocuments.length && plainUris.length && needsUriWrapper) {
-    // Preserve the original JSON and put every URI in a parser-supported JSON wrapper.
+    // Preserve the original JSON and put every recognised URI in a parser-supported wrapper.
     jsonValue = {
       source: rawDocuments.length === 1 ? rawDocuments[0] : rawDocuments,
-      configs: plainUris.map(url => ({ url })),
+      configs: wrapperUris.map(url => ({ url })),
     };
   } else if (rawDocuments.length && generated.configs.length) {
     const preserved = rawDocuments.flatMap(document => Array.isArray(document) ? document : [document]);
@@ -153,7 +154,7 @@ export function buildProfileExport(content) {
   } else if (rawDocuments.length) {
     jsonValue = rawDocuments.length === 1 ? rawDocuments[0] : rawDocuments;
   } else if (needsUriWrapper) {
-    jsonValue = { configs: plainUris.map(url => ({ url })) };
+    jsonValue = { configs: wrapperUris.map(url => ({ url })) };
   } else if (generated.configs.length) {
     jsonValue = generated.configs;
   }
@@ -163,7 +164,7 @@ export function buildProfileExport(content) {
     (count, document) => count + (Array.isArray(document) ? document.length : 1),
     0
   );
-  const generatedJsonCount = generated.configs.length || (needsUriWrapper ? plainUris.length : 0);
+  const generatedJsonCount = generated.configs.length || (needsUriWrapper ? wrapperUris.length : 0);
 
   return {
     json,
